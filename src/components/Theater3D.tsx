@@ -216,9 +216,11 @@ const useAudio = () => {
 };
 
 // --- CAMERA CONTROLLER ---
-function CameraController({ target, isAnimating, onDone, controlsRef }: {
+function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
   target: CameraTarget;
   isAnimating: boolean;
+  /** Keep the camera pinned on the target after arriving (seat view). */
+  hold: boolean;
   onDone: () => void;
   controlsRef: React.MutableRefObject<OrbitControlsImpl | null>;
 }) {
@@ -235,7 +237,15 @@ function CameraController({ target, isAnimating, onDone, controlsRef }: {
   }, [isAnimating, target, camera, controlsRef]);
 
   useFrame((_, delta) => {
-    if (!isAnimating) return;
+    if (!isAnimating) {
+      // Seat view: stay in the seat until the user explicitly leaves it.
+      if (hold) {
+        camera.position.copy(target.position);
+        controlsRef.current?.target.copy(target.lookAt);
+        camera.lookAt(target.lookAt);
+      }
+      return;
+    }
     progress.current = Math.min(progress.current + delta * 1.5, 1);
     const t = easeInOutCubic(progress.current);
     camera.position.lerpVectors(startPos.current, target.position, t);
@@ -1134,16 +1144,16 @@ export default function Theater3D({
         {hoveredSeat && hoveredPos && <SeatTooltip seat={hoveredSeat} position={hoveredPos} />}
 
         {youtubeId && <Trailer videoId={youtubeId} frameRef={frameRef} />}
-        <CameraController target={cameraTarget} isAnimating={isAnimating} onDone={() => setIsAnimating(false)} controlsRef={controlsRef} />
+        <CameraController target={cameraTarget} isAnimating={isAnimating} hold={isSeatViewMode} onDone={() => setIsAnimating(false)} controlsRef={controlsRef} />
         <OrbitControls
           ref={controlsRef}
           makeDefault
-          enabled={!isAnimating}
+          enabled={!isAnimating && !isSeatViewMode}
           enableDamping
           dampingFactor={0.08}
           minDistance={2}
           maxDistance={60}
-          maxPolarAngle={isSeatViewMode || viewMode === 'front' ? Math.PI * 0.75 : Math.PI / 2.05}
+          maxPolarAngle={viewMode === 'front' ? Math.PI * 0.75 : Math.PI / 2.05}
           target={DEFAULT_LOOK_AT}
         />
       </Canvas>
@@ -1236,7 +1246,8 @@ export default function Theater3D({
         <div className="absolute top-28 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
           <div className="bg-slate-900/90 backdrop-blur-xl border border-white/15 rounded-full px-4 py-1.5 text-xs text-gray-300 shadow-xl">
             View from <span className="font-bold text-white">Row {viewingSeat.row} · Seat {viewingSeat.number}</span>
-            <span className="text-gray-500"> · ← ↑ ↓ → to move · Esc to exit</span>
+            <span className="text-gray-500"> · ← ↑ ↓ → to move</span>
+            <button onClick={resetView} className="ml-3 font-bold text-amber-400 hover:text-amber-300 pointer-events-auto">Exit view</button>
           </div>
         </div>
       )}
