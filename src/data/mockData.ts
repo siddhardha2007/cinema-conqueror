@@ -3,6 +3,7 @@ import darkKnight from "@/assets/dark-knight.jpg";
 import inception from "@/assets/inception.jpg";
 import interstellar from "@/assets/interstellar.jpg";
 import oppenheimer from "@/assets/oppenheimer.jpg";
+import { BASE_PRICE, GRID, HALL_ROWS, classPrice } from './hallLayout';
 
 export const movies: Movie[] = [
   {
@@ -166,29 +167,28 @@ export const theaters: Theater[] = [
   }
 ];
 
-const HALL_ROWS = 'ABCDEFGHIJKLMN'.split('');
-const SEATS_PER_ROW = 20;
-
-/** A full 280-seat hall. `availableSeats` seats are free; the rest are shown as booked. */
-export const generateSeats = (availableSeats: number = 150): Seat[] => {
-  const capacity = HALL_ROWS.length * SEATS_PER_ROW;
-  const order = Array.from({ length: capacity }, (_, i) => i);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  const booked = new Set(order.slice(0, Math.max(0, capacity - availableSeats)));
-
-  return HALL_ROWS.flatMap((row, rowIndex) => {
-    const premium = rowIndex >= HALL_ROWS.length - 4; // the back four rows
-    return Array.from({ length: SEATS_PER_ROW }, (_, k): Seat => ({
+/** The whole hall from `hallLayout`. `availableSeats` seats are free; the rest are sold,
+ *  more often towards the back and the centre, as in a real house. */
+export const generateSeats = (availableSeats: number = 150, basePrice: number = BASE_PRICE): Seat[] => {
+  const seats = HALL_ROWS.flatMap(({ row, seatClass, from, to }) =>
+    Array.from({ length: to - from + 1 }, (_, k): Seat => ({
       id: `${row}${k + 1}`,
       row,
       number: k + 1,
-      type: premium ? 'premium' : 'regular',
-      price: premium ? 350 : 250,
-      isBooked: booked.has(rowIndex * SEATS_PER_ROW + k),
+      column: from + k,
+      type: seatClass,
+      price: classPrice(seatClass, basePrice),
+      isBooked: false,
       isSelected: false,
-    }));
-  });
+    })));
+
+  const demand = seats.map((seat, index) => {
+    const backness = 1 - HALL_ROWS.findIndex(h => h.row === seat.row) / (HALL_ROWS.length - 1);
+    const centrality = 1 - Math.abs(seat.column! - (GRID.columns + 1) / 2) / (GRID.columns / 2);
+    return { index, key: Math.pow(Math.random(), 1 / ((0.25 + backness) * (0.35 + centrality))) };
+  }).sort((a, b) => b.key - a.key);
+
+  demand.slice(0, Math.max(0, seats.length - availableSeats))
+    .forEach(({ index }) => { seats[index].isBooked = true; });
+  return seats;
 };
