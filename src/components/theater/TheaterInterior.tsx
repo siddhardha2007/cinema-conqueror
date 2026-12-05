@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, Suspense } from 're
 import { useFrame, useThree } from '@react-three/fiber';
 import { Text } from '@react-three/drei';
 import * as THREE from 'three';
-import { HALL, ROW, SCREEN, SCREEN_CENTER_Y, rowFloor, rowXs, rowZ, type Vec3 } from './geometry';
+import { AISLE_XS, HALL, ROW, SCREEN, SCREEN_CENTER_Y, hasWalkway, rowFloor, rowZ, type Vec3 } from './geometry';
 
 function Label(props: React.ComponentProps<typeof Text>) {
   return <Suspense fallback={null}><Text {...props} /></Suspense>;
@@ -93,7 +93,7 @@ function Cutaway({ visibleWhen, children }: { visibleWhen: (p: THREE.Vector3) =>
 const DEPTH = HALL.backZ - HALL.frontZ;
 const MID_Z = (HALL.backZ + HALL.frontZ) / 2;
 const LAMP_X = [-8.8, -4.2, 4.2, 8.8];
-const LAMP_Z = [2.2, 7.5, 13, 18.5, 24];
+const LAMP_Z = [2.2, 7.5, 13, 18.5, 24, 28.5];
 
 function SideWall({ side, fabric, pool }: { side: -1 | 1; fabric: THREE.Texture; pool: THREE.Texture }) {
   const x = side * HALL.halfWidth;
@@ -149,39 +149,46 @@ function Ceiling({ beam }: { beam: THREE.Texture }) {
   );
 }
 
-/** Stadium seating: one solid riser per row, with lit stairs in the aisles. */
-function Stadium({ rows, carpet }: { rows: number[]; carpet: THREE.Texture }) {
-  const aisles = useMemo(() => {
-    const longest = Math.max(...rows, 2);
-    const { xs, aisles } = rowXs(longest);
-    return [...aisles, xs[0] - 1, xs[xs.length - 1] + 1];
-  }, [rows]);
-
-  const { halfSteps, strips } = useMemo(() => {
+/** Stadium seating: a solid riser per row, cross aisles between classes, lit stairs in the aisles. */
+function Stadium({ rows, carpet }: { rows: number; carpet: THREE.Texture }) {
+  const { decks, halfSteps, strips, edges } = useMemo(() => {
+    const decks: { start: number; end: number; top: number }[] = [];
     const halfSteps: Vec3[] = [];
     const strips: Vec3[] = [];
-    rows.forEach((_, i) => {
-      const edge = rowZ(i) - 0.75;
-      aisles.forEach(x => {
-        if (i > 0) {
-          halfSteps.push([x, rowFloor(i) - ROW.rise * 0.75, edge - 0.2]);
-          strips.push([x, rowFloor(i) - ROW.rise / 2 + 0.012, edge - 0.37]);
-        }
-        strips.push([x, rowFloor(i) + 0.012, edge + 0.04]);
-      });
+    const edges: Vec3[] = [];
+    const front = (i: number) => rowZ(i) - 0.75;
+    /** A step up of ROW.rise whose upper edge is at z. */
+    const stair = (z: number, top: number) => AISLE_XS.forEach(x => {
+      halfSteps.push([x, top - ROW.rise * 0.75, z - 0.2]);
+      strips.push([x, top - ROW.rise / 2 + 0.012, z - 0.37], [x, top + 0.012, z + 0.04]);
     });
-    return { halfSteps, strips };
-  }, [rows, aisles]);
+
+    for (let i = 0; i < rows; i++) {
+      const walkwayNext = i + 1 < rows && hasWalkway(i + 1);
+      const end = i === rows - 1 ? HALL.backZ : front(i + 1) - (walkwayNext ? ROW.walkway : 0);
+      decks.push({ start: front(i), end, top: rowFloor(i) });
+      if (hasWalkway(i) && i > 0) {
+        const top = rowFloor(i - 1) + ROW.rise;
+        decks.push({ start: front(i) - ROW.walkway, end: front(i), top });
+        stair(front(i) - ROW.walkway, top);
+        AISLE_XS.forEach(x => strips.push([x, rowFloor(i) + 0.012, front(i) + 0.04]));
+        edges.push([0, top + 0.012, front(i) - ROW.walkway + 0.04]);
+      } else if (i > 0) {
+        stair(front(i), rowFloor(i));
+      } else {
+        AISLE_XS.forEach(x => strips.push([x, rowFloor(0) + 0.012, front(0) + 0.04]));
+      }
+    }
+    return { decks, halfSteps, strips, edges };
+  }, [rows]);
 
   const width = HALL.halfWidth * 2;
   return (
     <group>
-      {rows.map((_, i) => {
-        const start = rowZ(i) - 0.75;
-        const end = i === rows.length - 1 ? HALL.backZ : start + ROW.depth;
-        const h = rowFloor(i) + 0.3;
+      {decks.map(({ start, end, top }) => {
+        const h = top + 0.3;
         return (
-          <mesh key={i} position={[0, rowFloor(i) - h / 2, (start + end) / 2]}>
+          <mesh key={start} position={[0, top - h / 2, (start + end) / 2]}>
             <boxGeometry args={[width, h, end - start]} />
             <meshStandardMaterial map={carpet} roughness={1} />
           </mesh>
@@ -191,13 +198,16 @@ function Stadium({ rows, carpet }: { rows: number[]; carpet: THREE.Texture }) {
         <Boxes items={halfSteps} size={[1, ROW.rise / 2, 0.4]}><meshStandardMaterial color="#25242b" roughness={1} /></Boxes>
       )}
       <Boxes items={strips} size={[0.98, 0.022, 0.055]}><meshBasicMaterial color="#ffa726" toneMapped={false} /></Boxes>
+      {edges.length > 0 && (
+        <Boxes items={edges} size={[width - 1, 0.015, 0.03]}><meshBasicMaterial color="#8a5a1c" toneMapped={false} /></Boxes>
+      )}
     </group>
   );
 }
 
-/** The hall around the seats. `rows` holds the number of seats in each row, front first. */
+/** The hall around the seats. `rows` is the number of seat rows. */
 export const TheaterInterior = React.memo(function TheaterInterior(
-  { lightsOn, dimmed, rows }: { lightsOn: boolean; dimmed: boolean; rows: number[] }
+  { lightsOn, dimmed, rows }: { lightsOn: boolean; dimmed: boolean; rows: number }
 ) {
   const scene = useThree(s => s.scene);
   const ambient = useRef<THREE.AmbientLight>(null);

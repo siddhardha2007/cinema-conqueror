@@ -36,6 +36,8 @@ export interface Seat {
   id: string;
   row: string;
   number: number;
+  /** Position on the hall's column grid; see data/hallLayout. */
+  column?: number;
   type: 'regular' | 'premium' | 'vip';
   price: number;
   isBooked: boolean;
@@ -105,7 +107,13 @@ const bookingReducer = (state: BookingState, action: BookingAction): BookingStat
     case 'SELECT_THEATER':
       return { ...state, selectedTheater: action.payload };
     case 'SELECT_SHOWTIME':
-      return { ...state, selectedShowtime: action.payload, bookingStep: 'seats' };
+      return {
+        ...state,
+        selectedShowtime: action.payload,
+        // seats picked for another show must not carry over
+        selectedSeats: state.selectedShowtime?.id === action.payload.id ? state.selectedSeats : [],
+        bookingStep: 'seats'
+      };
     case 'TOGGLE_SEAT':
       const seatExists = state.selectedSeats.find(s => s.id === action.payload.id);
       return {

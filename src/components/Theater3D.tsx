@@ -10,13 +10,16 @@ import {
 } from 'lucide-react';
 import { TheaterInterior } from './theater/TheaterInterior';
 import { Seats, type SeatItem } from './theater/Seats';
-import { SCREEN, SCREEN_CENTER_Y, eyeOf, rowFloor, rowXs, rowZ, viewMetrics } from './theater/geometry';
+import { SCREEN, SCREEN_CENTER_Y, columnX, eyeOf, rowFloor, rowZ, viewMetrics } from './theater/geometry';
+import { GRID } from '../data/hallLayout';
 
 // --- TYPES ---
 export interface Seat {
   id: string;
   row: string;
   number: number;
+  /** Position on the hall's column grid; defaults to the seat number. */
+  column?: number;
   status: 'available' | 'booked' | 'selected';
   type: 'standard' | 'premium' | 'vip' | 'accessible';
   price: number;
@@ -41,6 +44,10 @@ interface Theater3DProps {
   onShowChange?: (movieId: string, showtimeId: string) => void;
   maxSeats?: number;
   serviceFee?: number;
+  /** Optional: if given, "Book Now" hands over to the parent instead of opening the built-in summary. */
+  onCheckout?: () => void;
+  /** Optional: start seated in this seat. */
+  initialSeatId?: string | null;
 }
 
 interface CameraTarget {
@@ -61,10 +68,10 @@ interface Showtime { id: string; time: string; label: string }
 // --- CONSTANTS ---
 const DEFAULT_SERVICE_FEE = 2.5;
 const SCREEN_PX = 64; // CSS pixels per metre for the trailer
-const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 11, 33);
-const DEFAULT_LOOK_AT = new THREE.Vector3(0, 3.6, 10);
+const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 13, 37);
+const DEFAULT_LOOK_AT = new THREE.Vector3(0, 4, 13);
 
-const TYPE_LABEL: Record<Seat['type'], string> = { standard: 'Standard', premium: 'Premium', vip: 'VIP', accessible: 'Accessible' };
+const TYPE_LABEL: Record<Seat['type'], string> = { standard: 'Second Class', premium: 'First Class', vip: 'Recliner', accessible: 'Accessible' };
 const TYPE_BADGE: Record<Seat['type'], string> = { standard: 'bg-gray-500', premium: 'bg-blue-500', vip: 'bg-purple-500', accessible: 'bg-teal-500' };
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
@@ -113,7 +120,7 @@ function getSeatCamera(pos: Vec3): CameraTarget {
 
 /** Seat layout depends only on which seats exist, not on their status. */
 function useSeatLayout(seats: Seat[]) {
-  const layoutKey = useMemo(() => seats.map(s => `${s.id}:${s.row}${s.number}`).join('|'), [seats]);
+  const layoutKey = useMemo(() => seats.map(s => `${s.id}:${s.row}${s.column ?? s.number}`).join('|'), [seats]);
 
   return useMemo(() => {
     const byRow = new Map<string, Seat[]>();
@@ -124,14 +131,17 @@ function useSeatLayout(seats: Seat[]) {
     });
 
     const positions = new Map<string, Vec3>();
-    const rowNames = [...byRow.keys()].sort();
-    const rowSizes = rowNames.map(r => byRow.get(r)!.length);
-    rowNames.forEach((row, i) => {
-      const rowSeats = [...byRow.get(row)!].sort((a, b) => a.number - b.number);
-      const { xs } = rowXs(rowSeats.length);
-      rowSeats.forEach((seat, k) => positions.set(seat.id, [xs[k], rowFloor(i), rowZ(i)]));
+    // A is the back row, so index 0 (nearest the screen) is the last letter.
+    const rowNames = [...byRow.keys()].sort().reverse();
+    const rowEnds = rowNames.map((row, i) => {
+      const xs = byRow.get(row)!.map(seat => {
+        const x = columnX(seat.column ?? seat.number);
+        positions.set(seat.id, [x, rowFloor(i), rowZ(i)]);
+        return x;
+      });
+      return [Math.min(...xs), Math.max(...xs)] as const;
     });
-    return { positions, rowNames, rowSizes };
+    return { positions, rowNames, rowEnds };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutKey]);
 }
@@ -280,16 +290,13 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
 }
 
 // --- ROW LETTERS at both ends of every row ---
-function RowLabels({ rows, sizes }: { rows: string[]; sizes: number[] }) {
+function RowLabels({ rows, ends }: { rows: string[]; ends: (readonly [number, number])[] }) {
   return (
     <group>
-      {rows.map((row, i) => {
-        const { xs } = rowXs(sizes[i]);
-        return [xs[0] - 0.55, xs[xs.length - 1] + 0.55].map(x => (
-          <SafeText key={`${row}${x}`} position={[x, rowFloor(i) + 0.72, rowZ(i) + 0.3]} fontSize={0.24}
-            color="#ffb74d" anchorX="center" anchorY="middle">{row}</SafeText>
-        ));
-      })}
+      {rows.map((row, i) => [ends[i][0] - 0.55, ends[i][1] + 0.55].map(x => (
+        <SafeText key={`${row}${x}`} position={[x, rowFloor(i) + 0.72, rowZ(i) + 0.3]} fontSize={0.24}
+          color="#ffb74d" anchorX="center" anchorY="middle">{row}</SafeText>
+      )))}
     </group>
   );
 }
@@ -316,7 +323,7 @@ function SeatTooltip({ seat, position }: { seat: Seat; position: Vec3 }) {
         <div className="flex justify-between text-sm">
           <span className="text-gray-400">Status</span>
           <span className={`font-semibold ${isBooked ? 'text-red-400' : isSelected ? 'text-emerald-400' : 'text-sky-400'}`}>
-            {isBooked ? '✕ Booked' : isSelected ? '✓ Selected' : '● Available'}
+            {isBooked ? '✕ Sold' : isSelected ? '✓ Selected' : '● Available'}
           </span>
         </div>
         <p className="mt-1 text-xs text-gray-400">
@@ -373,7 +380,7 @@ function MiniMap({ seats, selectedIds, onSeatClick }: { seats: Seat[]; selectedI
     seats.forEach(s => { (m[s.row] ??= []).push(s); });
     return Object.entries(m)
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([row, list]) => [row, [...list].sort((a, b) => a.number - b.number)] as const);
+      .map(([row, list]) => [row, new Map(list.map(s => [s.column ?? s.number, s]))] as const);
   }, [seats]);
 
   const dotColor = (s: Seat) => {
@@ -386,32 +393,31 @@ function MiniMap({ seats, selectedIds, onSeatClick }: { seats: Seat[]; selectedI
   };
 
   return (
-    <div className="bg-slate-900/95 backdrop-blur-xl p-4 rounded-xl border border-white/20 shadow-2xl">
-      <div className="w-full h-1.5 bg-gradient-to-r from-transparent via-blue-500 to-transparent rounded-full mb-3 shadow-lg shadow-blue-500/50" />
-      <p className="text-[9px] text-center text-slate-400 mb-2 tracking-widest uppercase font-semibold">Screen</p>
-      <div className="space-y-1.5">
-        {rows.map(([row, rowSeats]) => (
-          <div key={row} className="flex items-center gap-1">
-            <span className="text-[8px] text-slate-500 w-3 text-right font-bold">{row}</span>
-            <div className="flex gap-1">
-              {rowSeats.map((seat, k) => {
-                const { xs } = rowXs(rowSeats.length);
-                const afterAisle = k > 0 && xs[k] - xs[k - 1] > 0.9;
-                const booked = isBookedSeat(seat);
-                return (
-                  <button
-                    key={seat.id}
-                    aria-label={`Row ${seat.row} seat ${seat.number}${booked ? ' (booked)' : ''}`}
-                    onClick={() => !booked && onSeatClick(seat)}
-                    disabled={booked}
-                    className={`w-3 h-3 rounded-sm transition-transform hover:scale-150 ${afterAisle ? 'ml-2' : ''} ${dotColor(seat)} ${booked ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:z-10'}`}
-                  />
-                );
-              })}
-            </div>
+    <div className="bg-slate-900/95 backdrop-blur-xl p-3 rounded-xl border border-white/20 shadow-2xl max-w-[calc(100vw-2.5rem)] overflow-auto">
+      <div className="space-y-1">
+        {rows.map(([row, byColumn]) => (
+          <div key={row} className="flex items-center gap-[3px]">
+            <span className="text-[8px] text-slate-500 w-3 text-right font-bold mr-0.5">{row}</span>
+            {Array.from({ length: GRID.columns }, (_, k) => {
+              const seat = byColumn.get(k + 1);
+              const gap = GRID.aisleAfter.includes(k) ? 'ml-2' : '';
+              if (!seat) return <span key={k} className={`w-2.5 h-2.5 ${gap}`} />;
+              const booked = isBookedSeat(seat);
+              return (
+                <button
+                  key={k}
+                  aria-label={`Row ${seat.row} seat ${seat.number}${booked ? ' (sold)' : ''}`}
+                  onClick={() => !booked && onSeatClick(seat)}
+                  disabled={booked}
+                  className={`w-2.5 h-2.5 rounded-[2px] transition-transform hover:scale-150 ${gap} ${dotColor(seat)} ${booked ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:z-10'}`}
+                />
+              );
+            })}
           </div>
         ))}
       </div>
+      <div className="w-3/4 mx-auto h-1.5 bg-gradient-to-r from-transparent via-blue-500 to-transparent rounded-full mt-3 shadow-lg shadow-blue-500/50" />
+      <p className="text-[9px] text-center text-slate-400 mt-1 tracking-widest uppercase font-semibold">Screen this way</p>
     </div>
   );
 }
@@ -496,7 +502,7 @@ function BookingModal({ isOpen, onClose, onConfirm, selectedSeats, movie, showti
 // MAIN COMPONENT
 // ========================================
 export default function Theater3D({
-  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE,
+  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId,
 }: Theater3DProps) {
   const [cameraTarget, setCameraTarget] = useState<CameraTarget>({ position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT });
   const [isAnimating, setIsAnimating] = useState(false);
@@ -535,7 +541,7 @@ export default function Theater3D({
   const selectedIds = useMemo(() => new Set(selectedSeats.map(s => s.id)), [selectedSeats]);
   const subtotal = useMemo(() => selectedSeats.reduce((sum, s) => sum + s.price, 0), [selectedSeats]);
   const highlightSet = useMemo(() => new Set(highlightedSeats), [highlightedSeats]);
-  const { positions: seatPositions, rowNames, rowSizes } = useSeatLayout(seats);
+  const { positions: seatPositions, rowNames, rowEnds } = useSeatLayout(seats);
 
   const seatItems = useMemo<SeatItem[]>(() => seats.filter(s => seatPositions.has(s.id)).map(s => ({
     id: s.id,
@@ -562,6 +568,15 @@ export default function Theater3D({
     setViewingSeatId(seat.id);
     setIsSeatViewMode(true);
   }, [seatPositions, flyTo]);
+
+  const startSeatDone = useRef(false);
+  useEffect(() => {
+    if (startSeatDone.current) return;
+    const seat = seats.find(s => s.id === initialSeatId);
+    if (!seat) return;
+    startSeatDone.current = true;
+    focusSeat(seat);
+  }, [initialSeatId, seats, focusSeat]);
 
   const selectedCountRef = useRef(0);
   selectedCountRef.current = selectedSeats.length;
@@ -608,9 +623,9 @@ export default function Theater3D({
     setViewingSeatId(null);
     const views: Record<ViewMode, CameraTarget> = {
       default: { position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT },
-      topdown: { position: new THREE.Vector3(0, 38, 20), lookAt: new THREE.Vector3(0, 0, 16) },
+      topdown: { position: new THREE.Vector3(0, 40, 22), lookAt: new THREE.Vector3(0, 0, 18) },
       front: { position: new THREE.Vector3(0, SCREEN_CENTER_Y, 17), lookAt: new THREE.Vector3(0, SCREEN_CENTER_Y, 0) },
-      side: { position: new THREE.Vector3(32, 11, 17), lookAt: new THREE.Vector3(0, 3, 13) },
+      side: { position: new THREE.Vector3(34, 13, 19), lookAt: new THREE.Vector3(0, 4, 15) },
     };
     flyTo(views[mode]);
   }, [soundEnabled, playSound, flyTo]);
@@ -688,27 +703,31 @@ export default function Theater3D({
   // Keyboard: arrows move between seats, Esc exits seat view.
   useEffect(() => {
     if (!viewingSeatId || showBookingModal) return;
-    const byKey = new Map(seats.map(s => [`${s.row}${s.number}`, s]));
     const current = seats.find(s => s.id === viewingSeatId);
     if (!current) return;
+    const here = seatPositions.get(current.id)!;
+    const rowIndex = rowNames.indexOf(current.row);
+    /** The seat in another row that is closest to straight ahead or behind. */
+    const inRow = (row: string | undefined) => seats
+      .filter(s => s.row === row)
+      .sort((a, b) => Math.abs(seatPositions.get(a.id)![0] - here[0]) - Math.abs(seatPositions.get(b.id)![0] - here[0]))[0];
 
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'Escape') { resetView(); return; }
 
-      const prevRow = String.fromCharCode(current.row.charCodeAt(0) - 1);
-      const nextRow = String.fromCharCode(current.row.charCodeAt(0) + 1);
+      const beside = (step: number) => seats.find(s => s.row === current.row && s.number === current.number + step);
       const next =
-        e.key === 'ArrowLeft' ? byKey.get(`${current.row}${current.number - 1}`) :
-          e.key === 'ArrowRight' ? byKey.get(`${current.row}${current.number + 1}`) :
-            e.key === 'ArrowUp' ? byKey.get(`${prevRow}${current.number}`) :
-              e.key === 'ArrowDown' ? byKey.get(`${nextRow}${current.number}`) : undefined;
+        e.key === 'ArrowLeft' ? beside(-1) :
+          e.key === 'ArrowRight' ? beside(1) :
+            e.key === 'ArrowUp' ? inRow(rowNames[rowIndex - 1]) :
+              e.key === 'ArrowDown' ? inRow(rowNames[rowIndex + 1]) : undefined;
       if (next) { e.preventDefault(); focusSeat(next); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewingSeatId, showBookingModal, seats, focusSeat, resetView]);
+  }, [viewingSeatId, showBookingModal, seats, seatPositions, rowNames, focusSeat, resetView]);
 
   const hoveredSeat = hoveredId ? seats.find(s => s.id === hoveredId) : undefined;
   const hoveredPos = hoveredId ? seatPositions.get(hoveredId) : undefined;
@@ -741,8 +760,8 @@ export default function Theater3D({
         className="absolute inset-0"
       >
         <color attach="background" args={['#0b0b0d']} />
-        <TheaterInterior lightsOn={lightsOn} dimmed={isSeatViewMode} rows={rowSizes} />
-        <RowLabels rows={rowNames} sizes={rowSizes} />
+        <TheaterInterior lightsOn={lightsOn} dimmed={isSeatViewMode} rows={rowNames.length} />
+        <RowLabels rows={rowNames} ends={rowEnds} />
         <Seats seats={seatItems} hoveredId={hoveredId} onHover={setHoveredId} onPick={pickSeat} />
 
         {hoveredSeat && hoveredPos && <SeatTooltip seat={hoveredSeat} position={hoveredPos} />}
@@ -884,8 +903,8 @@ export default function Theater3D({
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className={`flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-400 pointer-events-auto ${isSeatViewMode ? 'invisible' : ''}`}>
               {([
-                ['Standard', 'bg-slate-500'], ['Premium', 'bg-blue-500'], ['VIP', 'bg-purple-500'],
-                ['Accessible', 'bg-teal-500'], ['Selected', 'bg-emerald-400'], ['Booked', 'bg-red-950 border border-red-800'],
+                ['Recliner', 'bg-purple-500'], ['First Class', 'bg-blue-500'], ['Second Class', 'bg-slate-500'],
+                ['Selected', 'bg-emerald-400'], ['Sold', 'bg-red-950 border border-red-800'],
               ] as const).map(([label, cls]) => (
                 <span key={label} className="flex items-center gap-1.5">
                   <span className={`w-2.5 h-2.5 rounded-sm ${cls}`} />{label}
@@ -902,7 +921,7 @@ export default function Theater3D({
                     </p>
                     <p className="text-lg font-bold text-emerald-400 leading-tight">{inr.format(subtotal)}</p>
                   </div>
-                  <button onClick={() => { setPayError(null); setShowBookingModal(true); }}
+                  <button onClick={() => { if (onCheckout) { onCheckout(); return; } setPayError(null); setShowBookingModal(true); }}
                     className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white text-sm font-bold flex items-center gap-2 shadow-lg shadow-emerald-600/30 transition-all">
                     <Ticket className="w-4 h-4" /> Book Now
                   </button>
