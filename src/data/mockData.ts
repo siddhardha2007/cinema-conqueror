@@ -166,38 +166,29 @@ export const theaters: Theater[] = [
   }
 ];
 
-export const generateSeats = (totalSeats: number = 150): Seat[] => {
-  const seats: Seat[] = [];
-  const rows = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
-  const seatsPerRow = Math.ceil(totalSeats / rows.length);
-  
-  rows.forEach((row, rowIndex) => {
-    for (let seatNum = 1; seatNum <= seatsPerRow; seatNum++) {
-      let seatType: 'regular' | 'premium' | 'vip' = 'regular';
-      let price = 250;
-      
-      // Premium seats (back rows - last 3 rows)
-      if (rowIndex >= 7) {
-        seatType = 'premium';
-        price = 350;
-      }
-      // Regular seats (front and middle rows)
-      else {
-        seatType = 'regular';
-        price = 250;
-      }
-      
-      seats.push({
-        id: `${row}${seatNum}`,
-        row,
-        number: seatNum,
-        type: seatType,
-        price,
-        isBooked: Math.random() < 0.3, // 30% chance of being booked
-        isSelected: false
-      });
-    }
+const HALL_ROWS = 'ABCDEFGHIJKLMN'.split('');
+const SEATS_PER_ROW = 20;
+
+/** A full 280-seat hall. `availableSeats` seats are free; the rest are shown as booked. */
+export const generateSeats = (availableSeats: number = 150): Seat[] => {
+  const capacity = HALL_ROWS.length * SEATS_PER_ROW;
+  const order = Array.from({ length: capacity }, (_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const booked = new Set(order.slice(0, Math.max(0, capacity - availableSeats)));
+
+  return HALL_ROWS.flatMap((row, rowIndex) => {
+    const premium = rowIndex >= HALL_ROWS.length - 4; // the back four rows
+    return Array.from({ length: SEATS_PER_ROW }, (_, k): Seat => ({
+      id: `${row}${k + 1}`,
+      row,
+      number: k + 1,
+      type: premium ? 'premium' : 'regular',
+      price: premium ? 350 : 250,
+      isBooked: booked.has(rowIndex * SEATS_PER_ROW + k),
+      isSelected: false,
+    }));
   });
-  
-  return seats.slice(0, totalSeats);
 };

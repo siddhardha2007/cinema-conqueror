@@ -1,79 +1,77 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, Suspense } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Text, RoundedBox } from '@react-three/drei';
+import { Text } from '@react-three/drei';
 import * as THREE from 'three';
-
-type Vec3 = [number, number, number];
-
-export interface RoomDims {
-  screenZ: number; screenY: number; screenWidth: number; screenHeight: number;
-  rowDepth: number; rowRise: number;
-}
-
-const GOLD = '#c9a24a';
-const WALL_X = 19;
-const BACK_Z = 25;
-const CEIL_Y = 14;
+import { HALL, ROW, SCREEN, SCREEN_CENTER_Y, rowFloor, rowXs, rowZ, type Vec3 } from './geometry';
 
 function Label(props: React.ComponentProps<typeof Text>) {
   return <Suspense fallback={null}><Text {...props} /></Suspense>;
 }
 
-// --- PROCEDURAL TEXTURES (generated once, no downloads) ---
-function canvasTexture(size: number, draw: (c: CanvasRenderingContext2D, s: number) => void) {
-  const el = document.createElement('canvas');
-  el.width = el.height = size;
-  draw(el.getContext('2d')!, size);
-  const t = new THREE.CanvasTexture(el);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 8;
-  return t;
-}
-
-function useCarpet(repeatX: number, repeatY: number) {
+// --- PROCEDURAL TEXTURES ---
+function useCanvasTexture(size: number, draw: (c: CanvasRenderingContext2D, s: number) => void, repeat: [number, number] = [1, 1]) {
   const tex = useMemo(() => {
-    const t = canvasTexture(256, (c, s) => {
-      c.fillStyle = '#3a0f1c'; c.fillRect(0, 0, s, s);
-      c.strokeStyle = 'rgba(201,162,74,0.35)'; c.lineWidth = 3;
-      for (const [x, y] of [[0, 0], [s, 0], [0, s], [s, s], [s / 2, s / 2]]) {
-        for (const r of [26, 54]) {
-          c.beginPath();
-          c.moveTo(x, y - r); c.lineTo(x + r, y); c.lineTo(x, y + r); c.lineTo(x - r, y);
-          c.closePath(); c.stroke();
-        }
-      }
-      for (let i = 0; i < 2500; i++) {
-        c.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.18)';
-        c.fillRect(Math.random() * s, Math.random() * s, 2, 2);
-      }
-    });
-    t.repeat.set(repeatX, repeatY);
+    const el = document.createElement('canvas');
+    el.width = el.height = size;
+    draw(el.getContext('2d')!, size);
+    const t = new THREE.CanvasTexture(el);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(...repeat);
+    t.anisotropy = 8;
     return t;
-  }, [repeatX, repeatY]);
+    // textures are generated once
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => () => tex.dispose(), [tex]);
   return tex;
 }
 
-/** Soft light spill painted on the wall, so sconces glow without extra real lights. */
-function useGlow() {
-  const tex = useMemo(() => canvasTexture(128, (c, s) => {
-    const g = c.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-    g.addColorStop(0, 'rgba(255,196,120,0.85)');
-    g.addColorStop(0.4, 'rgba(255,160,80,0.25)');
-    g.addColorStop(1, 'rgba(255,140,60,0)');
-    c.fillStyle = g; c.fillRect(0, 0, s, s);
-  }), []);
-  useEffect(() => () => tex.dispose(), [tex]);
-  return tex;
+/** Dark carpet with a small repeating orange spark. */
+function drawCarpet(c: CanvasRenderingContext2D, s: number) {
+  c.fillStyle = '#25242b'; c.fillRect(0, 0, s, s);
+  for (let i = 0; i < 1800; i++) {
+    c.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.2)';
+    c.fillRect(Math.random() * s, Math.random() * s, 2, 2);
+  }
+  c.fillStyle = '#e8742c';
+  for (const [x, y] of [[s * 0.25, s * 0.25], [s * 0.75, s * 0.75]]) {
+    c.beginPath();
+    c.moveTo(x, y - 11); c.lineTo(x + 5, y); c.lineTo(x, y + 11); c.lineTo(x - 5, y);
+    c.closePath(); c.fill();
+  }
 }
 
-// --- INSTANCED BOXES (many repeated details, one draw call) ---
+/** Vertical fabric ribs for the acoustic walls. */
+function drawFabric(c: CanvasRenderingContext2D, s: number) {
+  c.fillStyle = '#2d2d31'; c.fillRect(0, 0, s, s);
+  for (let x = 0; x < s; x += 4) {
+    c.fillStyle = `rgba(255,255,255,${Math.random() * 0.07})`;
+    c.fillRect(x, 0, 2, s);
+  }
+  c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(0, 0, 3, s);
+}
+
+/** Soft pool of light: used for wall washes and the beams under the downlights. */
+function drawPool(c: CanvasRenderingContext2D, s: number) {
+  const g = c.createRadialGradient(s / 2, 0, 0, s / 2, 0, s);
+  g.addColorStop(0, 'rgba(255,238,210,0.75)');
+  g.addColorStop(0.45, 'rgba(255,230,195,0.2)');
+  g.addColorStop(1, 'rgba(255,220,180,0)');
+  c.fillStyle = g; c.fillRect(0, 0, s, s);
+}
+function drawBeam(c: CanvasRenderingContext2D, s: number) {
+  const g = c.createLinearGradient(0, 0, 0, s);
+  g.addColorStop(0, 'rgba(255,240,215,0.5)');
+  g.addColorStop(1, 'rgba(255,240,215,0)');
+  c.fillStyle = g; c.fillRect(0, 0, s, s);
+}
+
 function Boxes({ items, size, children }: { items: Vec3[]; size: Vec3; children: React.ReactNode }) {
   const ref = useRef<THREE.InstancedMesh>(null);
   useLayoutEffect(() => {
     const m = new THREE.Matrix4();
-    items.forEach((p, i) => ref.current!.setMatrixAt(i, m.setPosition(...p)));
+    items.forEach((p, i) => ref.current!.setMatrixAt(i, m.makeTranslation(...p)));
     ref.current!.instanceMatrix.needsUpdate = true;
     ref.current!.computeBoundingSphere();
   }, [items]);
@@ -85,282 +83,187 @@ function Boxes({ items, size, children }: { items: Vec3[]; size: Vec3; children:
   );
 }
 
-/** Hides a wall or ceiling when the camera is outside it, so Top and Side views stay clear. */
+/** Hides a wall or ceiling when the camera is outside it. */
 function Cutaway({ visibleWhen, children }: { visibleWhen: (p: THREE.Vector3) => boolean; children: React.ReactNode }) {
   const ref = useRef<THREE.Group>(null);
   useFrame(({ camera }) => { if (ref.current) ref.current.visible = visibleWhen(camera.position); });
   return <group ref={ref}>{children}</group>;
 }
 
-// --- SIDE WALL (built facing +z, then rotated into place) ---
-const PANEL_X = [-18, -9, 0, 9, 18];
-const SCONCE_X = [-13.5, -4.5, 4.5, 13.5];
+const DEPTH = HALL.backZ - HALL.frontZ;
+const MID_Z = (HALL.backZ + HALL.frontZ) / 2;
+const LAMP_X = [-8.8, -4.2, 4.2, 8.8];
+const LAMP_Z = [2.2, 7.5, 13, 18.5, 24];
 
-function SideWall({ side, glow }: { side: -1 | 1; glow: THREE.Texture }) {
-  const slats = useMemo<Vec3[]>(
-    () => SCONCE_X.concat([-22.5, 22.5]).flatMap(cx =>
-      Array.from({ length: 7 }, (_, i): Vec3 => [cx + (i - 3) * 0.42, 0, 0.12])),
-    []
-  );
+function SideWall({ side, fabric, pool }: { side: -1 | 1; fabric: THREE.Texture; pool: THREE.Texture }) {
+  const x = side * HALL.halfWidth;
   return (
-    <group position={[side * WALL_X, 7, 2]} rotation={[0, -side * Math.PI / 2, 0]}>
-      <mesh receiveShadow>
-        <planeGeometry args={[52, CEIL_Y + 2]} />
-        <meshStandardMaterial color="#2b121c" roughness={0.95} />
+    <group>
+      <mesh position={[x, HALL.ceiling / 2, MID_Z]} rotation={[0, -side * Math.PI / 2, 0]}>
+        <planeGeometry args={[DEPTH, HALL.ceiling + 1]} />
+        <meshStandardMaterial map={fabric} roughness={1} />
       </mesh>
-      <Boxes items={slats} size={[0.22, 14, 0.22]}>
-        <meshStandardMaterial color="#6b4227" roughness={0.55} />
-      </Boxes>
-      {PANEL_X.map(x => (
-        <group key={x} position={[x, 0.6, 0]}>
-          <RoundedBox args={[5, 9.4, 0.08]} radius={0.03} position={[0, 0, 0.03]}>
-            <meshStandardMaterial color={GOLD} metalness={0.7} roughness={0.35} />
-          </RoundedBox>
-          <RoundedBox args={[4.75, 9.15, 0.24]} radius={0.1} position={[0, 0, 0.06]}>
-            <meshStandardMaterial color="#571a2b" roughness={1} />
-          </RoundedBox>
+      {LAMP_Z.map(z => (
+        <mesh key={z} position={[x - side * 0.03, HALL.ceiling - 4, z]} rotation={[0, -side * Math.PI / 2, 0]}>
+          <planeGeometry args={[4.4, 8]} />
+          <meshBasicMaterial map={pool} transparent opacity={0.45} depthWrite={false} blending={THREE.AdditiveBlending} />
+        </mesh>
+      ))}
+      {/* surround speakers, stepping up with the seating */}
+      {[5, 9.5, 14, 18.5, 23].map((z, i) => (
+        <group key={z} position={[x - side * 0.28, 6.4 + i * 0.75, z]} rotation={[0, 0, side * 0.12]}>
+          <mesh><boxGeometry args={[0.5, 0.9, 0.62]} /><meshStandardMaterial color="#141416" roughness={0.55} /></mesh>
+          <mesh position={[-side * 0.26, 0, 0]} rotation={[0, -side * Math.PI / 2, 0]}>
+            <circleGeometry args={[0.2, 20]} /><meshStandardMaterial color="#2c2c31" roughness={0.4} metalness={0.5} />
+          </mesh>
         </group>
       ))}
-      {SCONCE_X.map(x => (
-        <group key={x} position={[x, 0.2, 0.36]}>
-          <mesh>
-            <planeGeometry args={[4.2, 8]} />
-            <meshBasicMaterial map={glow} transparent depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
-          </mesh>
-          <mesh position={[0, 0, 0.12]}>
-            <cylinderGeometry args={[0.2, 0.2, 0.9, 16]} />
-            <meshBasicMaterial color="#ffe2b0" toneMapped={false} />
-          </mesh>
-          {[-0.52, 0.52].map(y => (
-            <mesh key={y} position={[0, y, 0.12]}>
-              <cylinderGeometry args={[0.26, 0.26, 0.14, 16]} />
-              <meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.3} />
-            </mesh>
-          ))}
-        </group>
-      ))}
-      {/* wainscot, rails and cornice */}
-      {([[-5.7, 2.6, '#221015'], [-4.35, 0.12, GOLD], [6.2, 0.14, GOLD], [6.75, 0.5, '#3a2216']] as const).map(([y, h, color]) => (
-        <mesh key={y} position={[0, y, 0.28]}>
-          <boxGeometry args={[52, h, 0.14]} />
-          <meshStandardMaterial color={color} roughness={0.4} metalness={color === GOLD ? 0.75 : 0.2} />
+      {/* exit beside the front floor */}
+      <group position={[x - side * 0.06, 0, 6]} rotation={[0, -side * Math.PI / 2, 0]}>
+        <mesh position={[0, 1.2, 0]}><planeGeometry args={[1.8, 2.5]} /><meshStandardMaterial color="#0c0c0e" /></mesh>
+        <mesh position={[0, 2.8, 0.02]}><planeGeometry args={[0.9, 0.34]} /><meshBasicMaterial color="#12a36d" toneMapped={false} /></mesh>
+        <Label position={[0, 2.8, 0.04]} fontSize={0.22} color="#ffffff" anchorX="center" anchorY="middle">EXIT</Label>
+      </group>
+    </group>
+  );
+}
+
+function Ceiling({ beam }: { beam: THREE.Texture }) {
+  const panels = useMemo<Vec3[]>(() => [-6.5, 0, 6.5].flatMap(x => [5, 10.5, 16, 21.5].map((z): Vec3 => [x, HALL.ceiling - 0.03, z])), []);
+  const lamps = useMemo<Vec3[]>(() => LAMP_X.flatMap(x => LAMP_Z.map((z): Vec3 => [x, HALL.ceiling - 0.06, z])), []);
+  return (
+    <group>
+      <mesh position={[0, HALL.ceiling, MID_Z]} rotation={[Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[HALL.halfWidth * 2, DEPTH]} />
+        <meshStandardMaterial color="#232326" roughness={1} />
+      </mesh>
+      <Boxes items={panels} size={[1.6, 0.05, 1.2]}><meshStandardMaterial color="#141417" roughness={1} /></Boxes>
+      <Boxes items={lamps} size={[0.17, 0.06, 0.17]}><meshBasicMaterial color="#fff3dd" toneMapped={false} /></Boxes>
+      {lamps.map((p, i) => (
+        <mesh key={i} position={[p[0], p[1] - 1.1, p[2]]}>
+          <coneGeometry args={[0.62, 2.2, 20, 1, true]} />
+          <meshBasicMaterial map={beam} transparent opacity={0.22} depthWrite={false} side={THREE.DoubleSide} blending={THREE.AdditiveBlending} />
         </mesh>
       ))}
     </group>
   );
 }
 
-// --- CEILING WITH WARM COVE LIGHTING ---
-const BEAM_Z = [-10, -3, 4, 11, 18];
-const CEILING_LIGHT_POS: Vec3[] = [
-  [-10, 13.4, 0.5], [10, 13.4, 0.5], [-10, 13.4, 7.5], [10, 13.4, 7.5], [-10, 13.4, 14.5], [10, 13.4, 14.5],
-];
+/** Stadium seating: one solid riser per row, with lit stairs in the aisles. */
+function Stadium({ rows, carpet }: { rows: number[]; carpet: THREE.Texture }) {
+  const aisles = useMemo(() => {
+    const longest = Math.max(...rows, 2);
+    const { xs, aisles } = rowXs(longest);
+    return [...aisles, xs[0] - 1, xs[xs.length - 1] + 1];
+  }, [rows]);
 
-function Ceiling() {
-  const stars = useMemo<Vec3[]>(
-    () => Array.from({ length: 140 }, () => [(Math.random() - 0.5) * 30, 13.92, Math.random() * 36 - 12]),
-    []
-  );
+  const { halfSteps, strips } = useMemo(() => {
+    const halfSteps: Vec3[] = [];
+    const strips: Vec3[] = [];
+    rows.forEach((_, i) => {
+      const edge = rowZ(i) - 0.75;
+      aisles.forEach(x => {
+        if (i > 0) {
+          halfSteps.push([x, rowFloor(i) - ROW.rise * 0.75, edge - 0.2]);
+          strips.push([x, rowFloor(i) - ROW.rise / 2 + 0.012, edge - 0.37]);
+        }
+        strips.push([x, rowFloor(i) + 0.012, edge + 0.04]);
+      });
+    });
+    return { halfSteps, strips };
+  }, [rows, aisles]);
+
+  const width = HALL.halfWidth * 2;
   return (
     <group>
-      <mesh position={[0, CEIL_Y, 5]} rotation={[Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[40, 44]} />
-        <meshStandardMaterial color="#120d1c" roughness={0.95} />
-      </mesh>
-      {BEAM_Z.map(z => (
-        <group key={z} position={[0, 13.75, z]}>
-          <mesh><boxGeometry args={[38, 0.45, 0.7]} /><meshStandardMaterial color="#3a2216" roughness={0.6} /></mesh>
-          {[-0.42, 0.42].map(dz => (
-            <mesh key={dz} position={[0, 0.05, dz]}>
-              <boxGeometry args={[34, 0.06, 0.09]} /><meshBasicMaterial color="#ffb765" toneMapped={false} />
-            </mesh>
-          ))}
-        </group>
-      ))}
-      {[-16, 16].map(x => (
-        <mesh key={x} position={[x, 13.6, 5]}>
-          <boxGeometry args={[0.18, 0.12, 40]} /><meshBasicMaterial color="#ffb765" toneMapped={false} />
-        </mesh>
-      ))}
-      <Boxes items={stars} size={[0.05, 0.05, 0.05]}><meshBasicMaterial color="#cfd8ff" /></Boxes>
+      {rows.map((_, i) => {
+        const start = rowZ(i) - 0.75;
+        const end = i === rows.length - 1 ? HALL.backZ : start + ROW.depth;
+        const h = rowFloor(i) + 0.3;
+        return (
+          <mesh key={i} position={[0, rowFloor(i) - h / 2, (start + end) / 2]}>
+            <boxGeometry args={[width, h, end - start]} />
+            <meshStandardMaterial map={carpet} roughness={1} />
+          </mesh>
+        );
+      })}
+      {halfSteps.length > 0 && (
+        <Boxes items={halfSteps} size={[1, ROW.rise / 2, 0.4]}><meshStandardMaterial color="#25242b" roughness={1} /></Boxes>
+      )}
+      <Boxes items={strips} size={[0.98, 0.022, 0.055]}><meshBasicMaterial color="#ffa726" toneMapped={false} /></Boxes>
     </group>
   );
 }
 
-// --- CURTAINS: real pleats instead of flat strips ---
-function pleated(width: number, height: number, folds: number, depth: number, scallops = 0) {
-  const g = new THREE.PlaneGeometry(width, height, folds * 12, 8);
-  const p = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const u = p.getX(i) / width + 0.5;
-    const v = p.getY(i) / height + 0.5; // 0 bottom, 1 top
-    p.setZ(i, Math.sin(u * folds * Math.PI * 2) * depth);
-    if (scallops) p.setY(i, p.getY(i) - Math.abs(Math.sin(u * scallops * Math.PI)) * (1 - v) * 0.8);
-  }
-  g.computeVertexNormals();
-  return g;
-}
-
-function Velvet() {
-  return <meshStandardMaterial color="#8f1527" roughness={0.85} side={THREE.DoubleSide} />;
-}
-
-/** Everything around the picture. Positions are relative to the centre of the screen. */
-export function Proscenium({ screenWidth: w, screenHeight: h }: Pick<RoomDims, 'screenWidth' | 'screenHeight'>) {
-  const drape = useMemo(() => pleated(4.8, h + 4, 7, 0.28), [h]);
-  const valance = useMemo(() => pleated(w + 12, 1.8, 36, 0.16, 9), [w]);
-  useEffect(() => () => { drape.dispose(); valance.dispose(); }, [drape, valance]);
-
-  return (
-    <group>
-      <mesh position={[0, 0, -1.2]}>
-        <boxGeometry args={[42, 20, 0.5]} />
-        <meshStandardMaterial color="#170a10" roughness={0.95} />
-      </mesh>
-      {/* gold frame */}
-      {[-1, 1].map(s => (
-        <React.Fragment key={s}>
-          <mesh position={[s * (w / 2 + 0.55), 0, 0]}>
-            <boxGeometry args={[0.35, h + 1.45, 0.4]} /><meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.3} />
-          </mesh>
-          <mesh position={[0, s * (h / 2 + 0.55), 0]}>
-            <boxGeometry args={[w + 1.45, 0.35, 0.4]} /><meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.3} />
-          </mesh>
-          <mesh geometry={drape} position={[s * (w / 2 + 3.2), 0, 0.5]}><Velvet /></mesh>
-          {/* tie-back */}
-          <mesh position={[s * (w / 2 + 3.2), -2, 0.85]}>
-            <boxGeometry args={[4.9, 0.22, 0.12]} /><meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.35} />
-          </mesh>
-        </React.Fragment>
-      ))}
-      <mesh geometry={valance} position={[0, h / 2 + 1.75, 1]}><Velvet /></mesh>
-      <mesh position={[0, h / 2 + 2.75, 1]}>
-        <boxGeometry args={[w + 12.4, 0.3, 0.7]} /><meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.3} />
-      </mesh>
-    </group>
-  );
-}
-
-// --- THE ROOM ---
+/** The hall around the seats. `rows` holds the number of seats in each row, front first. */
 export const TheaterInterior = React.memo(function TheaterInterior(
-  { lightsOn, rowCount, movieTitle, screenZ, screenY, screenWidth, rowDepth, rowRise }:
-  RoomDims & { lightsOn: boolean; rowCount: number; movieTitle: string }
+  { lightsOn, dimmed, rows }: { lightsOn: boolean; dimmed: boolean; rows: number[] }
 ) {
   const scene = useThree(s => s.scene);
-  const ceilingLights = useRef<(THREE.PointLight | null)[]>([]);
-  const glow = useGlow();
-  const floorCarpet = useCarpet(20, 24);
-  const stepCarpet = useCarpet(14, 1);
+  const ambient = useRef<THREE.AmbientLight>(null);
+  const lamps = useRef<(THREE.PointLight | null)[]>([]);
+  const floorCarpet = useCanvasTexture(128, drawCarpet, [34, 17]);
+  const riserCarpet = useCanvasTexture(128, drawCarpet, [34, 2]);
+  const fabric = useCanvasTexture(128, drawFabric, [20, 1]);
+  const pool = useCanvasTexture(128, drawPool);
+  const beam = useCanvasTexture(64, drawBeam);
 
   useEffect(() => {
-    scene.fog = new THREE.FogExp2('#0d0710', 0.006);
+    scene.fog = new THREE.FogExp2('#0b0b0d', 0.006);
     return () => { scene.fog = null; };
   }, [scene]);
 
+  // Lights fade down when you sit in a seat, like before a show.
   useFrame((_, delta) => {
-    const target = lightsOn ? 70 : 14;
-    for (const l of ceilingLights.current) {
-      if (l && Math.abs(l.intensity - target) > 0.01) l.intensity = THREE.MathUtils.damp(l.intensity, target, 4, delta);
-    }
+    const a = lightsOn ? 2 : dimmed ? 0.55 : 1.25;
+    const l = lightsOn ? 55 : dimmed ? 7 : 24;
+    if (ambient.current) ambient.current.intensity = THREE.MathUtils.damp(ambient.current.intensity, a, 3, delta);
+    lamps.current.forEach(p => { if (p) p.intensity = THREE.MathUtils.damp(p.intensity, l, 3, delta); });
   });
-
-  const steps = useMemo(
-    () => Array.from({ length: Math.max(rowCount, 1) }, (_, i) => ({ i, z: i * rowDepth + 1, y: i * rowRise })),
-    [rowCount, rowDepth, rowRise]
-  );
-  const aisleLights = useMemo<Vec3[]>(
-    () => steps.flatMap(s => [-0.62, 0.62].flatMap(x =>
-      [-0.55, 0.15, 0.85].map((dz): Vec3 => [x, s.y + 0.265, s.z + dz]))),
-    [steps]
-  );
-  const footlights = useMemo<Vec3[]>(() => Array.from({ length: 25 }, (_, i) => [(i - 12) * 1.1, 0.72, screenZ + 3.05]), [screenZ]);
 
   return (
     <group>
-      <mesh position={[0, -0.26, 2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[50, 60]} />
+      <ambientLight ref={ambient} intensity={1.25} color="#f2ede6" />
+      <hemisphereLight args={['#c4c8d6', '#2a2420', 0.7]} />
+      {[[-6, 7], [6, 7], [-6, 17], [6, 17], [-6, 25], [6, 25]].map(([x, z], i) => (
+        <pointLight key={i} ref={el => { lamps.current[i] = el; }} position={[x, HALL.ceiling - 1, z]} intensity={24} distance={22} color="#ffe6c4" />
+      ))}
+      {/* light thrown back into the room by the picture */}
+      <pointLight position={[0, SCREEN_CENTER_Y, 4]} intensity={30} distance={26} color="#9db4ff" />
+
+      <mesh position={[0, -0.31, MID_Z]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[HALL.halfWidth * 2, DEPTH]} />
         <meshStandardMaterial map={floorCarpet} roughness={1} />
       </mesh>
+      <Stadium rows={rows} carpet={riserCarpet} />
 
-      {steps.map(s => (
-        <group key={s.i}>
-          <mesh position={[0, s.y, s.z]} receiveShadow>
-            <boxGeometry args={[34, 0.5, rowDepth]} />
-            <meshStandardMaterial map={stepCarpet} roughness={1} />
-          </mesh>
-          {/* brass nosing with a warm strip, on the screen-facing edge */}
-          <mesh position={[0, s.y + 0.25, s.z - rowDepth / 2 + 0.03]}>
-            <boxGeometry args={[34, 0.05, 0.07]} />
-            <meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.35} emissive="#7a4a12" emissiveIntensity={0.5} />
-          </mesh>
-        </group>
-      ))}
-      <Boxes items={aisleLights} size={[0.09, 0.03, 0.16]}><meshBasicMaterial color="#ffc56b" toneMapped={false} /></Boxes>
-
-      {/* stage under the screen */}
-      <mesh position={[0, 0.2, screenZ + 1.6]}>
-        <boxGeometry args={[34, 0.95, 3]} />
-        <meshStandardMaterial color="#2a160d" roughness={0.5} />
+      {/* screen wall: matte black masking, no curtains */}
+      <mesh position={[0, HALL.ceiling / 2, HALL.frontZ]}>
+        <planeGeometry args={[HALL.halfWidth * 2, HALL.ceiling + 1]} />
+        <meshStandardMaterial color="#09090b" roughness={1} />
       </mesh>
-      <mesh position={[0, 0.68, screenZ + 3.1]}>
-        <boxGeometry args={[34, 0.07, 0.08]} />
-        <meshStandardMaterial color={GOLD} metalness={0.8} roughness={0.3} />
+      <mesh position={[0, SCREEN_CENTER_Y, -0.12]}>
+        <boxGeometry args={[SCREEN.width + 0.5, SCREEN.height + 0.4, 0.2]} />
+        <meshBasicMaterial color="#020203" />
       </mesh>
-      <Boxes items={footlights} size={[0.22, 0.07, 0.1]}><meshBasicMaterial color="#ffd08a" toneMapped={false} /></Boxes>
-      <Label position={[0, 0.25, screenZ + 3.12]} fontSize={0.32} color="#e8c97a" anchorX="center" anchorY="middle"
-        letterSpacing={0.12} maxWidth={screenWidth}>
-        {`NOW SHOWING  ·  ${movieTitle.toUpperCase()}`}
-      </Label>
+      <mesh position={[0, SCREEN_CENTER_Y, 0]}>
+        <planeGeometry args={[SCREEN.width, SCREEN.height]} />
+        <meshBasicMaterial color="#b9bdc6" />
+      </mesh>
 
-      <Cutaway visibleWhen={p => p.x > -WALL_X}><SideWall side={-1} glow={glow} /></Cutaway>
-      <Cutaway visibleWhen={p => p.x < WALL_X}><SideWall side={1} glow={glow} /></Cutaway>
-
-      <Cutaway visibleWhen={p => p.z < BACK_Z}>
-        <mesh position={[0, 7, BACK_Z]} rotation={[0, Math.PI, 0]}>
-          <planeGeometry args={[40, 16]} />
-          <meshStandardMaterial color="#2b121c" roughness={0.95} />
+      <Cutaway visibleWhen={p => p.x > -HALL.halfWidth}><SideWall side={-1} fabric={fabric} pool={pool} /></Cutaway>
+      <Cutaway visibleWhen={p => p.x < HALL.halfWidth}><SideWall side={1} fabric={fabric} pool={pool} /></Cutaway>
+      <Cutaway visibleWhen={p => p.y < HALL.ceiling}><Ceiling beam={beam} /></Cutaway>
+      <Cutaway visibleWhen={p => p.z < HALL.backZ}>
+        <mesh position={[0, HALL.ceiling / 2, HALL.backZ]} rotation={[0, Math.PI, 0]}>
+          <planeGeometry args={[HALL.halfWidth * 2, HALL.ceiling + 1]} />
+          <meshStandardMaterial color="#1c1c20" roughness={1} />
+        </mesh>
+        <mesh position={[0, 11.4, HALL.backZ - 0.03]} rotation={[0, Math.PI, 0]}>
+          <planeGeometry args={[1.6, 0.6]} />
+          <meshBasicMaterial color="#e8f0ff" toneMapped={false} />
         </mesh>
       </Cutaway>
-
-      <Cutaway visibleWhen={p => p.y < CEIL_Y}><Ceiling /></Cutaway>
-
-      {/* exit signs */}
-      {[-1, 1].map(s => (
-        <group key={s} position={[s * 18.4, 2.4 + (rowCount - 1) * rowRise, 21]} rotation={[0, -s * Math.PI / 2, 0]}>
-          <RoundedBox args={[1.8, 0.6, 0.1]} radius={0.04}>
-            <meshStandardMaterial color="#059669" emissive="#059669" emissiveIntensity={1.4} />
-          </RoundedBox>
-          <Label position={[0, 0, 0.07]} fontSize={0.28} color="#fff" anchorX="center" anchorY="middle">EXIT</Label>
-        </group>
-      ))}
-
-      {/* speakers beside the curtains */}
-      {[-1, 1].flatMap(s => [screenY - 2.5, screenY + 2].map(y => (
-        <group key={`${s}${y}`} position={[s * 18.2, y, screenZ + 2.5]} rotation={[0, -s * 0.5, 0]}>
-          <RoundedBox args={[1, 2.2, 0.9]} radius={0.1}><meshStandardMaterial color="#121016" roughness={0.6} /></RoundedBox>
-          {[-0.5, 0.45].map(dy => (
-            <mesh key={dy} position={[0, dy, 0.47]}>
-              <circleGeometry args={[0.32, 24]} /><meshStandardMaterial color="#2a2830" metalness={0.5} roughness={0.4} />
-            </mesh>
-          ))}
-        </group>
-      )))}
-
-      {CEILING_LIGHT_POS.map((p, i) => (
-        <pointLight key={i} position={[p[0], p[1] - 0.6, p[2]]} ref={el => { ceilingLights.current[i] = el; }}
-          intensity={14} distance={24} color="#ffd4a0" />
-      ))}
-
-      {/* projector booth and beam source */}
-      <Cutaway visibleWhen={p => p.y < CEIL_Y && p.z < BACK_Z}>
-        <group position={[0, 12, 23]}>
-          <mesh><boxGeometry args={[4.5, 3, 4]} /><meshStandardMaterial color="#1d1118" roughness={0.7} /></mesh>
-          <mesh position={[0, -0.2, -2.05]}>
-            <circleGeometry args={[0.22, 24]} /><meshBasicMaterial color="#dce8ff" toneMapped={false} />
-          </mesh>
-        </group>
-      </Cutaway>
-      <spotLight position={[0, 11.8, 21]} angle={0.25} penumbra={0.4} intensity={3} distance={45} color="#d4ddff" castShadow />
     </group>
   );
 });
