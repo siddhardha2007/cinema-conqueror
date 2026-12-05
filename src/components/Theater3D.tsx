@@ -224,10 +224,46 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
   onDone: () => void;
   controlsRef: React.MutableRefObject<OrbitControlsImpl | null>;
 }) {
-  const { camera } = useThree();
+  const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
+  const gl = useThree(s => s.gl);
+  const events = useThree(s => s.events);
+  const look = useRef({ yaw: 0, pitch: 0 });
+  const aim = useMemo(() => ({ dir: new THREE.Vector3(), angles: new THREE.Spherical(), point: new THREE.Vector3() }), []);
   const progress = useRef(0);
   const startPos = useRef(new THREE.Vector3());
   const startTarget = useRef(new THREE.Vector3());
+
+  // A new seat starts facing the screen again.
+  useEffect(() => { look.current.yaw = 0; look.current.pitch = 0; }, [target]);
+
+  // Seat view: drag to turn your head; the camera itself stays in the seat.
+  useEffect(() => {
+    if (!hold) return;
+    const el = (events.connected as HTMLElement | undefined) ?? gl.domElement;
+    let last: { x: number; y: number } | null = null;
+    const down = (e: PointerEvent) => { last = { x: e.clientX, y: e.clientY }; };
+    const up = () => { last = null; };
+    const move = (e: PointerEvent) => {
+      if (!last || !e.buttons) return;
+      const l = look.current;
+      l.yaw = THREE.MathUtils.clamp(l.yaw + (e.clientX - last.x) * 0.004, -1.9, 1.9);
+      l.pitch = THREE.MathUtils.clamp(l.pitch - (e.clientY - last.y) * 0.004, -0.8, 0.8);
+      last = { x: e.clientX, y: e.clientY };
+    };
+    const oldTouch = el.style.touchAction;
+    el.style.touchAction = 'none';
+    el.addEventListener('pointerdown', down);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    return () => {
+      el.style.touchAction = oldTouch;
+      el.removeEventListener('pointerdown', down);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+  }, [hold, events.connected, gl]);
 
   useEffect(() => {
     if (!isAnimating) return;
@@ -237,12 +273,21 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
   }, [isAnimating, target, camera, controlsRef]);
 
   useFrame((_, delta) => {
+    // Wider lens while seated, so more of the screen and hall fits.
+    const fov = hold ? 68 : 50;
+    if (Math.abs(camera.fov - fov) > 0.05) {
+      camera.fov = THREE.MathUtils.damp(camera.fov, fov, 6, delta);
+      camera.updateProjectionMatrix();
+    }
     if (!isAnimating) {
       // Seat view: stay in the seat until the user explicitly leaves it.
       if (hold) {
         camera.position.copy(target.position);
         controlsRef.current?.target.copy(target.lookAt);
-        camera.lookAt(target.lookAt);
+        aim.angles.setFromVector3(aim.dir.copy(target.lookAt).sub(target.position));
+        aim.angles.theta += look.current.yaw;
+        aim.angles.phi = THREE.MathUtils.clamp(aim.angles.phi - look.current.pitch, 0.15, Math.PI - 0.15);
+        camera.lookAt(aim.point.setFromSpherical(aim.angles).add(target.position));
       }
       return;
     }
@@ -546,7 +591,7 @@ const TheaterEnvironment = React.memo(function TheaterEnvironment({ lightsOn, ro
   }, [scene]);
 
   useFrame((_, delta) => {
-    const target = lightsOn ? 2.5 : 0.15;
+    const target = lightsOn ? 14 : 3;
     for (const l of ceilingLights.current) {
       if (l && Math.abs(l.intensity - target) > 0.01) {
         l.intensity = THREE.MathUtils.damp(l.intensity, target, 4, delta);
@@ -735,7 +780,7 @@ function SeatTooltip({ seat, position }: { seat: Seat; position: Vec3 }) {
 // --- TRAILER: mapped onto the screen in 3D, so perspective is right and seats can cover it ---
 function Trailer({ videoId, frameRef }: { videoId: string; frameRef: React.RefObject<HTMLIFrameElement> }) {
   return (
-    <Html transform occlude="blending" position={[0, SCREEN_Y, SCREEN_Z + 0.06]} zIndexRange={[10, 0]}>
+    <Html transform occlude="blending" pointerEvents="none" position={[0, SCREEN_Y, SCREEN_Z + 0.06]} zIndexRange={[10, 0]}>
       <div style={{ width: SCREEN_WIDTH * SCREEN_PX, height: SCREEN_HEIGHT * SCREEN_PX, background: '#000' }}>
         <iframe
           ref={frameRef}
@@ -743,7 +788,7 @@ function Trailer({ videoId, frameRef }: { videoId: string; frameRef: React.RefOb
           src={`https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&mute=1&loop=1&playlist=${videoId}&controls=0&rel=0&playsinline=1&enablejsapi=1`}
           title="Trailer"
           allow="autoplay; encrypted-media"
-          style={{ border: 'none', width: '100%', height: '100%', display: 'block' }}
+          style={{ border: 'none', width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }}
         />
       </div>
     </Html>
@@ -1117,8 +1162,8 @@ export default function Theater3D({
         className="absolute inset-0"
       >
         <color attach="background" args={['#05050a']} />
-        <ambientLight intensity={0.35} />
-        <hemisphereLight args={['#6677aa', '#14142a', 0.4]} />
+        <ambientLight intensity={0.9} />
+        <hemisphereLight args={['#99aadd', '#2a2a4a', 1]} />
 
         <TheaterEnvironment lightsOn={lightsOn} rowCount={rowNames.length} />
         <PremiumTheaterScreen movieTitle={selectedMovie.title} />
@@ -1246,7 +1291,7 @@ export default function Theater3D({
         <div className="absolute top-28 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
           <div className="bg-slate-900/90 backdrop-blur-xl border border-white/15 rounded-full px-4 py-1.5 text-xs text-gray-300 shadow-xl">
             View from <span className="font-bold text-white">Row {viewingSeat.row} · Seat {viewingSeat.number}</span>
-            <span className="text-gray-500"> · ← ↑ ↓ → to move</span>
+            <span className="text-gray-500"> · drag to look around · ← ↑ ↓ → to move</span>
             <button onClick={resetView} className="ml-3 font-bold text-amber-400 hover:text-amber-300 pointer-events-auto">Exit view</button>
           </div>
         </div>
