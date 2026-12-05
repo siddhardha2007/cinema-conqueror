@@ -102,6 +102,7 @@ const SeatSelection = () => {
             onSeatClick={seat => toggleSeat(seat.id)}
             onCheckout={handleProceed}
             initialSeatId={viewSeatId}
+            onExit={() => setView3D(false)}
             maxSeats={MAX_SEATS}
           />
         ) : (
