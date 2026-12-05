@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback, Suspense } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import type { ThreeEvent } from '@react-three/fiber';
-import { OrbitControls, Text, RoundedBox, Html } from '@react-three/drei';
+import { OrbitControls, Text, Html } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import {
@@ -9,7 +8,9 @@ import {
   Grid3X3, Ticket, CreditCard, X, Check, Maximize2,
   ChevronDown, ChevronRight, Armchair, Sparkles, Sun, SunDim,
 } from 'lucide-react';
-import { TheaterInterior, Proscenium } from './theater/TheaterInterior';
+import { TheaterInterior } from './theater/TheaterInterior';
+import { Seats, type SeatItem } from './theater/Seats';
+import { SCREEN, SCREEN_CENTER_Y, eyeOf, rowFloor, rowXs, rowZ, viewMetrics } from './theater/geometry';
 
 // --- TYPES ---
 export interface Seat {
@@ -49,7 +50,7 @@ interface CameraTarget {
 
 type ViewMode = 'default' | 'topdown' | 'front' | 'side';
 type Vec3 = [number, number, number];
-type SoundType = 'click' | 'select' | 'hover' | 'success' | 'error';
+type SoundType = 'click' | 'select' | 'success' | 'error';
 
 interface Movie {
   id: string; title: string; image: string; video: string;
@@ -58,23 +59,10 @@ interface Movie {
 interface Showtime { id: string; time: string; label: string }
 
 // --- CONSTANTS ---
-const SCREEN_Z = -14;
-const SCREEN_Y = 6.5;
-const SCREEN_WIDTH = 22;
-const SCREEN_HEIGHT = 10;
-const ROW_DEPTH = 1.9;
-const ROW_RISE = 0.42;
 const DEFAULT_SERVICE_FEE = 2.5;
-const SCREEN_PX = 40; // CSS pixels per world unit for <Html transform>
-const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 10, 24);
-const DEFAULT_LOOK_AT = new THREE.Vector3(0, 4, 0);
-
-const SEAT_COLORS: Record<Seat['type'], { base: string; hover: string; selected: string; booked: string }> = {
-  standard: { base: '#3b4a5c', hover: '#4a5d73', selected: '#10b981', booked: '#1a1a2e' },
-  premium: { base: '#2563eb', hover: '#3b82f6', selected: '#10b981', booked: '#1a1a2e' },
-  vip: { base: '#7c3aed', hover: '#8b5cf6', selected: '#10b981', booked: '#1a1a2e' },
-  accessible: { base: '#0d9488', hover: '#14b8a6', selected: '#10b981', booked: '#1a1a2e' },
-};
+const SCREEN_PX = 64; // CSS pixels per metre for the trailer
+const DEFAULT_CAMERA_POS = new THREE.Vector3(0, 11, 33);
+const DEFAULT_LOOK_AT = new THREE.Vector3(0, 3.6, 10);
 
 const TYPE_LABEL: Record<Seat['type'], string> = { standard: 'Standard', premium: 'Premium', vip: 'VIP', accessible: 'Accessible' };
 const TYPE_BADGE: Record<Seat['type'], string> = { standard: 'bg-gray-500', premium: 'bg-blue-500', vip: 'bg-purple-500', accessible: 'bg-teal-500' };
@@ -115,16 +103,15 @@ function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
-/** Camera placed just behind / above the seat, looking at the screen. */
-function getSeatCamera([x, y, z]: Vec3): CameraTarget {
+/** The camera goes exactly where the viewer's eyes are, facing the middle of the screen. */
+function getSeatCamera(pos: Vec3): CameraTarget {
   return {
-    position: new THREE.Vector3(x, y + 1.5, z + 0.15), // eye height, at this seat
-    lookAt: new THREE.Vector3(x * 0.1, SCREEN_Y, SCREEN_Z),
+    position: new THREE.Vector3(...eyeOf(pos)),
+    lookAt: new THREE.Vector3(0, SCREEN_CENTER_Y, 0),
   };
 }
 
-/** Seat layout depends only on which seats exist, not on their status,
- *  so selecting a seat doesn't move/re-render every other seat. */
+/** Seat layout depends only on which seats exist, not on their status. */
 function useSeatLayout(seats: Seat[]) {
   const layoutKey = useMemo(() => seats.map(s => `${s.id}:${s.row}${s.number}`).join('|'), [seats]);
 
@@ -138,42 +125,33 @@ function useSeatLayout(seats: Seat[]) {
 
     const positions = new Map<string, Vec3>();
     const rowNames = [...byRow.keys()].sort();
-    rowNames.forEach((row, rowIndex) => {
+    const rowSizes = rowNames.map(r => byRow.get(r)!.length);
+    rowNames.forEach((row, i) => {
       const rowSeats = [...byRow.get(row)!].sort((a, b) => a.number - b.number);
-      const mid = Math.floor(rowSeats.length / 2);
-      const rowZ = rowIndex * ROW_DEPTH + 1;
-      const rowY = rowIndex * ROW_RISE + 0.3;
-
-      rowSeats.forEach((seat, i) => {
-        const nx = (i - (rowSeats.length - 1) / 2) / Math.max(rowSeats.length / 2, 1);
-        const curve = nx * nx * 0.4;
-        const x = (i - (rowSeats.length - 1) / 2) * 1.15 + (i >= mid ? 0.7 : -0.7);
-        positions.set(seat.id, [x, rowY, rowZ + curve]);
-      });
+      const { xs } = rowXs(rowSeats.length);
+      rowSeats.forEach((seat, k) => positions.set(seat.id, [xs[k], rowFloor(i), rowZ(i)]));
     });
-    return { positions, rowNames };
+    return { positions, rowNames, rowSizes };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutKey]);
 }
 
-/** Best block of `count` adjacent free seats (same row, not split by the aisle). */
-function findBestBlock(seats: Seat[], positions: Map<string, Vec3>, rowCount: number, count: number): string[] {
-  const idealRow = (rowCount - 1) * 0.6; // a bit behind the middle
+/** Best block of `count` adjacent free seats, ranked by the real view from each one. */
+function findBestBlock(seats: Seat[], positions: Map<string, Vec3>, count: number): string[] {
   const rows = new Map<string, Seat[]>();
   seats.forEach(s => { const l = rows.get(s.row) ?? []; l.push(s); rows.set(s.row, l); });
 
   let best: string[] = [];
   let bestScore = -Infinity;
-  [...rows.keys()].sort().forEach((name, rowIndex) => {
-    const row = rows.get(name)!.sort((a, b) => a.number - b.number);
+  rows.forEach(list => {
+    const row = [...list].sort((a, b) => a.number - b.number);
     for (let i = 0; i + count <= row.length; i++) {
       const block = row.slice(i, i + count);
-      const xs = block.map(s => positions.get(s.id)![0]);
+      const pos = block.map(s => positions.get(s.id)!);
       const adjacent = block.every((s, k) =>
-        !isBookedSeat(s) && !isSelectedSeat(s) && (k === 0 || xs[k] - xs[k - 1] < 1.5));
+        !isBookedSeat(s) && !isSelectedSeat(s) && (k === 0 || pos[k][0] - pos[k - 1][0] < 0.9));
       if (!adjacent) continue;
-      const centre = xs.reduce((a, b) => a + b, 0) / count;
-      const score = -Math.abs(centre) - 2 * Math.abs(rowIndex - idealRow);
+      const score = pos.reduce((sum, p) => sum + viewMetrics(p).score, 0) / count;
       if (score > bestScore) { bestScore = score; best = block.map(s => s.id); }
     }
   });
@@ -181,20 +159,13 @@ function findBestBlock(seats: Seat[], positions: Map<string, Vec3>, rowCount: nu
 }
 
 // --- AUDIO ---
-const FREQS: Record<SoundType, number> = { click: 550, select: 750, hover: 420, success: 880, error: 220 };
+const FREQS: Record<SoundType, number> = { click: 550, select: 750, success: 880, error: 220 };
 
 const useAudio = () => {
   const ctxRef = useRef<AudioContext | null>(null);
-  const lastHover = useRef(0);
 
   const playSound = useCallback((type: SoundType) => {
     if (typeof window === 'undefined') return;
-    // throttle hover blips
-    if (type === 'hover') {
-      const now = performance.now();
-      if (now - lastHover.current < 60) return;
-      lastHover.current = now;
-    }
     try {
       if (!ctxRef.current) ctxRef.current = new AudioContext();
       const ctx = ctxRef.current;
@@ -274,8 +245,9 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
   }, [isAnimating, target, camera, controlsRef]);
 
   useFrame((_, delta) => {
-    // Wider lens while seated, so more of the screen and hall fits.
-    const fov = hold ? 68 : 50;
+    // Seated: a natural wide lens; on narrow screens widen it so about 70° still fits across.
+    const across = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(35)) / camera.aspect);
+    const fov = hold ? THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(across), 62, 95) : 50;
     if (Math.abs(camera.fov - fov) > 0.05) {
       camera.fov = THREE.MathUtils.damp(camera.fov, fov, 6, delta);
       camera.updateProjectionMatrix();
@@ -307,216 +279,15 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
   return null;
 }
 
-// --- PREMIUM SEAT 3D ---
-interface SeatProps {
-  seat: Seat;
-  position: Vec3;
-  onClick: (s: Seat) => void;
-  onHover: (id: string | null) => void;
-  isHighlighted: boolean;
-  soundEnabled: boolean;
-  playSound: (t: SoundType) => void;
-}
-
-function PremiumSeat3DImpl({ seat, position, onClick, onHover, isHighlighted, soundEnabled, playSound }: SeatProps) {
-  const [hovered, setHovered] = useState(false);
-  const groupRef = useRef<THREE.Group>(null);
-  const cushionRef = useRef<THREE.Group>(null);
-  const foldRef = useRef(0);
-  const scaleRef = useRef(1);
-
-  const isBooked = isBookedSeat(seat);
-  const isSelected = isSelectedSeat(seat);
-  const colors = SEAT_COLORS[seat.type];
-
-  // Ease, then stop doing work once settled.
-  useFrame((_, delta) => {
-    const targetFold = isSelected ? 1 : 0;
-    const targetScale = hovered && !isBooked ? 1.15 : 1;
-    if (Math.abs(foldRef.current - targetFold) < 0.001 && Math.abs(scaleRef.current - targetScale) < 0.001) return;
-
-    foldRef.current = THREE.MathUtils.damp(foldRef.current, targetFold, 8, delta);
-    scaleRef.current = THREE.MathUtils.damp(scaleRef.current, targetScale, 12, delta);
-    groupRef.current?.scale.setScalar(scaleRef.current);
-    if (cushionRef.current) {
-      cushionRef.current.position.set(0, -foldRef.current * 0.08, -foldRef.current * 0.05);
-      cushionRef.current.rotation.x = foldRef.current * 0.35;
-    }
-  });
-
-  // Don't leave a stuck cursor if the seat unmounts while hovered.
-  const hoveredRef = useRef(false);
-  hoveredRef.current = hovered;
-  useEffect(() => () => { if (hoveredRef.current) document.body.style.cursor = 'auto'; }, []);
-
-  const color = isBooked ? colors.booked : isSelected ? colors.selected :
-    isHighlighted ? '#fbbf24' : hovered ? colors.hover : colors.base;
-  const emissiveIntensity = isSelected ? 0.8 : isHighlighted ? 0.6 : hovered && !isBooked ? 0.4 : 0.15;
-  const glowColor = isSelected ? '#10b981' : '#fbbf24';
-
-  const handleClick = useCallback((e: ThreeEvent<MouseEvent>) => {
-    e.stopPropagation();
-    if (e.delta > 4) return; // that was an orbit drag, not a click
-    if (isBooked) { if (soundEnabled) playSound('error'); return; }
-    onClick(seat);
-  }, [isBooked, soundEnabled, playSound, onClick, seat]);
-
-  const handlePointerEnter = useCallback((e: ThreeEvent<PointerEvent>) => {
-    e.stopPropagation();
-    setHovered(true);
-    if (soundEnabled && !isBooked) playSound('hover');
-    document.body.style.cursor = isBooked ? 'not-allowed' : 'pointer';
-    onHover(seat.id);
-  }, [soundEnabled, isBooked, playSound, onHover, seat.id]);
-
-  const handlePointerLeave = useCallback(() => {
-    setHovered(false);
-    document.body.style.cursor = 'auto';
-    onHover(null);
-  }, [onHover]);
-
-  return (
-    <group ref={groupRef} position={position}
-      onClick={handleClick} onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
-      {/* Glow disc instead of a per-seat pointLight: adding/removing lights forces
-          every material to recompile and causes a visible hitch. */}
-      {(isSelected || isHighlighted) && (
-        <mesh position={[0, -0.09, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <circleGeometry args={[1.1, 24]} />
-          <meshBasicMaterial color={glowColor} transparent opacity={0.28} depthWrite={false} />
-        </mesh>
-      )}
-      <mesh position={[0, -0.05, 0]} castShadow>
-        <cylinderGeometry args={[0.55, 0.6, 0.1, 12]} />
-        <meshStandardMaterial color="#1a1a2e" roughness={0.3} metalness={0.8} />
-      </mesh>
-      <group ref={cushionRef}>
-        <RoundedBox args={[0.95, 0.25, 0.8]} radius={0.08} smoothness={4} position={[0, 0.1, 0]} castShadow receiveShadow>
-          <meshStandardMaterial color={color} roughness={0.7} metalness={0.1} emissive={color} emissiveIntensity={emissiveIntensity} />
-        </RoundedBox>
-        <mesh position={[0, 0.23, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.25, 0.35, 16]} />
-          <meshStandardMaterial color="#000" roughness={0.9} transparent opacity={0.3} />
-        </mesh>
-      </group>
-      <RoundedBox args={[0.95, 0.85, 0.15]} radius={0.08} smoothness={4} position={[0, 0.55, 0.38]} castShadow receiveShadow>
-        <meshStandardMaterial color={color} roughness={0.7} metalness={0.1} emissive={color} emissiveIntensity={emissiveIntensity * 0.8} />
-      </RoundedBox>
-      {seat.type === 'vip' && (
-        <RoundedBox args={[0.7, 0.2, 0.12]} radius={0.06} smoothness={3} position={[0, 1.05, 0.35]} castShadow>
-          <meshStandardMaterial color={color} roughness={0.6} metalness={0.2} emissive={color} emissiveIntensity={emissiveIntensity * 0.5} />
-        </RoundedBox>
-      )}
-      {[-1, 1].map(side => (
-        <group key={side} position={[side * 0.55, 0.3, 0.05]}>
-          <mesh castShadow>
-            <boxGeometry args={[0.08, 0.18, 0.65]} />
-            <meshStandardMaterial color="#2a2a3e" roughness={0.2} metalness={0.9} />
-          </mesh>
-          <RoundedBox args={[0.1, 0.06, 0.5]} radius={0.02} smoothness={2} position={[0, 0.07, 0]}>
-            <meshStandardMaterial color={color} roughness={0.5} metalness={0.1} />
-          </RoundedBox>
-        </group>
-      ))}
-      {(seat.type === 'premium' || seat.type === 'vip') && (
-        <mesh position={[0.65, 0.15, -0.3]}>
-          <cylinderGeometry args={[0.08, 0.06, 0.12, 12]} />
-          <meshStandardMaterial color="#1a1a2e" roughness={0.3} metalness={0.7} />
-        </mesh>
-      )}
-      <SafeText position={[0, 0.24, -0.05]} fontSize={0.16} color={isBooked ? '#555' : '#fff'}
-        anchorX="center" anchorY="middle" rotation={[-Math.PI / 2, 0, 0]}>
-        {seat.number}
-      </SafeText>
-      {seat.type === 'vip' && (
-        <mesh position={[0, 1.15, 0.35]}>
-          <octahedronGeometry args={[0.1, 0]} />
-          <meshStandardMaterial color="#fbbf24" emissive="#fbbf24" emissiveIntensity={1.5} metalness={1} roughness={0.1} />
-        </mesh>
-      )}
-      {seat.type === 'premium' && (
-        <mesh position={[0, 1.0, 0.35]}>
-          <sphereGeometry args={[0.06, 12, 12]} />
-          <meshStandardMaterial color="#60a5fa" emissive="#60a5fa" emissiveIntensity={1.2} metalness={0.8} roughness={0.2} />
-        </mesh>
-      )}
-      {seat.type === 'accessible' && (
-        <mesh position={[0, 1.0, 0.35]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[0.08, 0.02, 8, 12]} />
-          <meshStandardMaterial color="#34d399" emissive="#34d399" emissiveIntensity={1} metalness={0.8} roughness={0.2} />
-        </mesh>
-      )}
-    </group>
-  );
-}
-
-// Only re-render a seat when something about *that* seat changes.
-const PremiumSeat3D = React.memo(PremiumSeat3DImpl, (a, b) =>
-  a.seat.id === b.seat.id &&
-  a.seat.status === b.seat.status &&
-  a.seat.isBooked === b.seat.isBooked &&
-  a.seat.isSelected === b.seat.isSelected &&
-  a.seat.type === b.seat.type &&
-  a.seat.price === b.seat.price &&
-  a.seat.number === b.seat.number &&
-  a.seat.row === b.seat.row &&
-  a.position === b.position &&
-  a.isHighlighted === b.isHighlighted &&
-  a.soundEnabled === b.soundEnabled &&
-  a.onClick === b.onClick &&
-  a.onHover === b.onHover &&
-  a.playSound === b.playSound
-);
-
-// --- PREMIUM THEATER SCREEN ---
-function PremiumTheaterScreen() {
-  const screenRef = useRef<THREE.Mesh>(null);
-
-  useFrame((state) => {
-    const mat = screenRef.current?.material as THREE.MeshStandardMaterial | undefined;
-    if (mat) mat.emissiveIntensity = (Math.sin(state.clock.elapsedTime * 0.5) * 0.15 + 0.85) * 0.3;
-  });
-
-  return (
-    <group position={[0, SCREEN_Y, SCREEN_Z]}>
-      <Proscenium screenWidth={SCREEN_WIDTH} screenHeight={SCREEN_HEIGHT} />
-      <mesh position={[0, 0, -0.15]} castShadow>
-        <boxGeometry args={[SCREEN_WIDTH + 2, SCREEN_HEIGHT + 1.5, 0.2]} />
-        <meshStandardMaterial color="#0f0f1e" roughness={0.4} metalness={0.6} />
-      </mesh>
-      <mesh position={[0, 0, -0.08]}>
-        <boxGeometry args={[SCREEN_WIDTH + 1.2, SCREEN_HEIGHT + 0.8, 0.15]} />
-        <meshStandardMaterial color="#1a1a35" roughness={0.3} metalness={0.7} />
-      </mesh>
-      <mesh ref={screenRef} position={[0, 0, 0.02]}>
-        <planeGeometry args={[SCREEN_WIDTH, SCREEN_HEIGHT]} />
-        <meshStandardMaterial color="#0a0a12" roughness={0.2} metalness={0.3} emissive="#1a1a3e" emissiveIntensity={0.2} />
-      </mesh>
-
-      {/* No castShadow on point lights: each one costs 6 extra render passes. */}
-      <pointLight position={[0, 0, 5]} intensity={4} distance={40} color="#5577dd" />
-      <pointLight position={[-8, 2, 3]} intensity={2} distance={20} color="#5577dd" />
-      <pointLight position={[8, 2, 3]} intensity={2} distance={20} color="#5577dd" />
-
-      <spotLight position={[0, SCREEN_HEIGHT / 2 + 3, 2]} angle={0.8} penumbra={0.5} intensity={2} distance={25} color="#8899cc" />
-    </group>
-  );
-}
-
-// --- ROW LABELS ---
-function RowLabels({ rows }: { rows: string[] }) {
+// --- ROW LETTERS at both ends of every row ---
+function RowLabels({ rows, sizes }: { rows: string[]; sizes: number[] }) {
   return (
     <group>
       {rows.map((row, i) => {
-        const z = i * ROW_DEPTH + 1;
-        const y = i * ROW_RISE + 0.6;
-        return [-16, 16].map(x => (
-          <group key={`${row}${x}`} position={[x, y, z]}>
-            <RoundedBox args={[0.6, 0.6, 0.1]} radius={0.05} smoothness={2}>
-              <meshStandardMaterial color="#1a1a3e" roughness={0.5} emissive="#3a5a9a" emissiveIntensity={0.2} />
-            </RoundedBox>
-            <SafeText position={[0, 0, 0.06]} fontSize={0.4} color="#60a5fa" anchorX="center" anchorY="middle">{row}</SafeText>
-          </group>
+        const { xs } = rowXs(sizes[i]);
+        return [xs[0] - 0.55, xs[xs.length - 1] + 0.55].map(x => (
+          <SafeText key={`${row}${x}`} position={[x, rowFloor(i) + 0.72, rowZ(i) + 0.3]} fontSize={0.24}
+            color="#ffb74d" anchorX="center" anchorY="middle">{row}</SafeText>
         ));
       })}
     </group>
@@ -529,7 +300,7 @@ function SeatTooltip({ seat, position }: { seat: Seat; position: Vec3 }) {
   const isSelected = isSelectedSeat(seat);
 
   return (
-    <Html position={[position[0], position[1] + 1.8, position[2]]} center zIndexRange={[30, 11]}
+    <Html position={[position[0], position[1] + 1.75, position[2]]} center zIndexRange={[30, 11]}
       style={{ pointerEvents: 'none' }}>
       <div className="bg-slate-900/95 backdrop-blur-xl text-white px-5 py-3.5 rounded-xl shadow-2xl border border-white/20 min-w-[200px] pointer-events-none select-none">
         <div className="flex items-center justify-between mb-2">
@@ -548,6 +319,9 @@ function SeatTooltip({ seat, position }: { seat: Seat; position: Vec3 }) {
             {isBooked ? '✕ Booked' : isSelected ? '✓ Selected' : '● Available'}
           </span>
         </div>
+        <p className="mt-1 text-xs text-gray-400">
+          View: <span className="text-white font-semibold">{viewMetrics(position).rating}</span> · screen {Math.round(viewMetrics(position).width)}° wide
+        </p>
         {!isBooked && (
           <p className="mt-2 pt-2 border-t border-white/10 text-center text-xs text-gray-400">
             Click to {isSelected ? 'deselect' : 'select'}
@@ -561,8 +335,9 @@ function SeatTooltip({ seat, position }: { seat: Seat; position: Vec3 }) {
 // --- TRAILER: mapped onto the screen in 3D, so perspective is right and seats can cover it ---
 function Trailer({ videoId, frameRef }: { videoId: string; frameRef: React.RefObject<HTMLIFrameElement> }) {
   return (
-    <Html transform occlude="blending" pointerEvents="none" position={[0, SCREEN_Y, SCREEN_Z + 0.06]} zIndexRange={[10, 0]}>
-      <div style={{ width: SCREEN_WIDTH * SCREEN_PX, height: SCREEN_HEIGHT * SCREEN_PX, background: '#000' }}>
+    <Html transform occlude="blending" pointerEvents="none" position={[0, SCREEN_CENTER_Y, 0.03]}
+      distanceFactor={400 / SCREEN_PX} zIndexRange={[10, 0]}>
+      <div style={{ width: SCREEN.width * SCREEN_PX, height: SCREEN.height * SCREEN_PX, background: '#000' }}>
         <iframe
           ref={frameRef}
           key={videoId}
@@ -602,7 +377,7 @@ function MiniMap({ seats, selectedIds, onSeatClick }: { seats: Seat[]; selectedI
   }, [seats]);
 
   const dotColor = (s: Seat) => {
-    if (isBookedSeat(s)) return 'bg-slate-700';
+    if (isBookedSeat(s)) return 'bg-red-900';
     if (selectedIds.has(s.id)) return 'bg-emerald-400 ring-2 ring-emerald-300 shadow-lg shadow-emerald-400/50';
     if (s.type === 'vip') return 'bg-purple-500';
     if (s.type === 'premium') return 'bg-blue-500';
@@ -619,7 +394,9 @@ function MiniMap({ seats, selectedIds, onSeatClick }: { seats: Seat[]; selectedI
           <div key={row} className="flex items-center gap-1">
             <span className="text-[8px] text-slate-500 w-3 text-right font-bold">{row}</span>
             <div className="flex gap-1">
-              {rowSeats.map(seat => {
+              {rowSeats.map((seat, k) => {
+                const { xs } = rowXs(rowSeats.length);
+                const afterAisle = k > 0 && xs[k] - xs[k - 1] > 0.9;
                 const booked = isBookedSeat(seat);
                 return (
                   <button
@@ -627,7 +404,7 @@ function MiniMap({ seats, selectedIds, onSeatClick }: { seats: Seat[]; selectedI
                     aria-label={`Row ${seat.row} seat ${seat.number}${booked ? ' (booked)' : ''}`}
                     onClick={() => !booked && onSeatClick(seat)}
                     disabled={booked}
-                    className={`w-3.5 h-3.5 rounded-sm transition-transform hover:scale-150 ${dotColor(seat)} ${booked ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:z-10'}`}
+                    className={`w-3 h-3 rounded-sm transition-transform hover:scale-150 ${afterAisle ? 'ml-2' : ''} ${dotColor(seat)} ${booked ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:z-10'}`}
                   />
                 );
               })}
@@ -758,7 +535,14 @@ export default function Theater3D({
   const selectedIds = useMemo(() => new Set(selectedSeats.map(s => s.id)), [selectedSeats]);
   const subtotal = useMemo(() => selectedSeats.reduce((sum, s) => sum + s.price, 0), [selectedSeats]);
   const highlightSet = useMemo(() => new Set(highlightedSeats), [highlightedSeats]);
-  const { positions: seatPositions, rowNames } = useSeatLayout(seats);
+  const { positions: seatPositions, rowNames, rowSizes } = useSeatLayout(seats);
+
+  const seatItems = useMemo<SeatItem[]>(() => seats.filter(s => seatPositions.has(s.id)).map(s => ({
+    id: s.id,
+    type: s.type,
+    position: seatPositions.get(s.id)!,
+    state: isBookedSeat(s) ? 'booked' : isSelectedSeat(s) ? 'selected' : highlightSet.has(s.id) ? 'highlighted' : 'available',
+  })), [seats, seatPositions, highlightSet]);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -796,6 +580,19 @@ export default function Theater3D({
     if (selecting) focusSeat(seat); // deselecting shouldn't move the camera
   }, [soundEnabled, playSound, focusSeat, maxSeats, showNotice]);
 
+  const pickSeat = (id: string) => {
+    const seat = seats.find(s => s.id === id);
+    if (!seat) return;
+    if (isBookedSeat(seat)) { if (soundEnabled) playSound('error'); return; }
+    handleSeatClick(seat);
+  };
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void containerRef.current?.requestFullscreen?.();
+  };
+
   const resetView = useCallback(() => {
     if (soundEnabled) playSound('click');
     flyTo({ position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT });
@@ -811,9 +608,9 @@ export default function Theater3D({
     setViewingSeatId(null);
     const views: Record<ViewMode, CameraTarget> = {
       default: { position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT },
-      topdown: { position: new THREE.Vector3(0, 28, 10), lookAt: new THREE.Vector3(0, 0, 8) },
-      front: { position: new THREE.Vector3(0, SCREEN_Y, SCREEN_Z + 16), lookAt: new THREE.Vector3(0, SCREEN_Y, SCREEN_Z) },
-      side: { position: new THREE.Vector3(28, 10, 8), lookAt: new THREE.Vector3(0, 4, 6) },
+      topdown: { position: new THREE.Vector3(0, 38, 20), lookAt: new THREE.Vector3(0, 0, 16) },
+      front: { position: new THREE.Vector3(0, SCREEN_CENTER_Y, 17), lookAt: new THREE.Vector3(0, SCREEN_CENTER_Y, 0) },
+      side: { position: new THREE.Vector3(32, 11, 17), lookAt: new THREE.Vector3(0, 3, 13) },
     };
     flyTo(views[mode]);
   }, [soundEnabled, playSound, flyTo]);
@@ -821,7 +618,7 @@ export default function Theater3D({
   const showBestSeats = useCallback(() => {
     // Try a group of 4, then fall back to smaller groups.
     let ids: string[] = [];
-    for (let n = 4; n > 0 && !ids.length; n--) ids = findBestBlock(seats, seatPositions, rowNames.length, n);
+    for (let n = 4; n > 0 && !ids.length; n--) ids = findBestBlock(seats, seatPositions, n);
     if (soundEnabled) playSound(ids.length ? 'success' : 'error');
     if (!ids.length) { showNotice('No seats available'); return; }
     setHighlightedSeats(ids);
@@ -829,7 +626,7 @@ export default function Theater3D({
     showNotice(`Best available: ${names.join(', ')}`);
     window.clearTimeout(highlightTimer.current);
     highlightTimer.current = window.setTimeout(() => setHighlightedSeats([]), 6000);
-  }, [seats, seatPositions, rowNames.length, soundEnabled, playSound, showNotice]);
+  }, [seats, seatPositions, soundEnabled, playSound, showNotice]);
 
   const takeScreenshot = useCallback(() => {
     const root = rootRef.current;
@@ -916,6 +713,8 @@ export default function Theater3D({
   const hoveredSeat = hoveredId ? seats.find(s => s.id === hoveredId) : undefined;
   const hoveredPos = hoveredId ? seatPositions.get(hoveredId) : undefined;
   const viewingSeat = viewingSeatId ? seats.find(s => s.id === viewingSeatId) : null;
+  const viewingPos = viewingSeatId ? seatPositions.get(viewingSeatId) : undefined;
+  const metrics = viewingPos ? viewMetrics(viewingPos) : null;
 
   const toolButtons = [
     { label: soundEnabled ? 'Mute sound' : 'Enable sound', icon: soundEnabled ? Volume2 : VolumeX, fn: () => setSoundEnabled(v => !v), on: soundEnabled },
@@ -932,42 +731,19 @@ export default function Theater3D({
   ];
 
   return (
-    <div className="relative w-full h-[100dvh] min-h-[560px] max-h-[900px] bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 rounded-2xl overflow-hidden shadow-2xl border border-slate-800/80">
+    <div ref={containerRef} className="relative w-full h-[100dvh] min-h-[560px] max-h-[900px] bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 rounded-2xl overflow-hidden shadow-2xl border border-slate-800/80">
       {/* 3D CANVAS */}
       <Canvas
-        shadows
         dpr={[1, 1.75]}
-        camera={{ position: DEFAULT_CAMERA_POS.toArray() as Vec3, fov: 50, near: 0.1, far: 200 }}
+        camera={{ position: DEFAULT_CAMERA_POS.toArray() as Vec3, fov: 50, near: 0.08, far: 200 }}
         gl={{ antialias: true }}
         onCreated={({ gl, scene, camera }) => { rootRef.current = { gl, scene, camera }; }}
         className="absolute inset-0"
       >
-        <color attach="background" args={['#0d0710']} />
-        <ambientLight intensity={1.4} color="#ffe9d6" />
-        <hemisphereLight args={['#d8c8f0', '#4a262a', 1.3]} />
-
-        <TheaterInterior lightsOn={lightsOn} rowCount={rowNames.length} movieTitle={selectedMovie.title}
-          screenZ={SCREEN_Z} screenY={SCREEN_Y} screenWidth={SCREEN_WIDTH} screenHeight={SCREEN_HEIGHT}
-          rowDepth={ROW_DEPTH} rowRise={ROW_RISE} />
-        <PremiumTheaterScreen />
-        <RowLabels rows={rowNames} />
-
-        {seats.map(seat => {
-          const position = seatPositions.get(seat.id);
-          if (!position) return null;
-          return (
-            <PremiumSeat3D
-              key={seat.id}
-              seat={seat}
-              position={position}
-              onClick={handleSeatClick}
-              onHover={setHoveredId}
-              isHighlighted={highlightSet.has(seat.id)}
-              soundEnabled={soundEnabled}
-              playSound={playSound}
-            />
-          );
-        })}
+        <color attach="background" args={['#0b0b0d']} />
+        <TheaterInterior lightsOn={lightsOn} dimmed={isSeatViewMode} rows={rowSizes} />
+        <RowLabels rows={rowNames} sizes={rowSizes} />
+        <Seats seats={seatItems} hoveredId={hoveredId} onHover={setHoveredId} onPick={pickSeat} />
 
         {hoveredSeat && hoveredPos && <SeatTooltip seat={hoveredSeat} position={hoveredPos} />}
 
@@ -986,8 +762,8 @@ export default function Theater3D({
         />
       </Canvas>
 
-      {/* TOP CONTROLS */}
-      <div className="absolute top-0 left-0 right-0 z-20 pointer-events-none">
+      {/* TOP CONTROLS: hidden while seated, so nothing covers the picture */}
+      <div className={`absolute top-0 left-0 right-0 z-20 pointer-events-none ${isSeatViewMode ? 'hidden' : ''}`}>
         <div className="bg-gradient-to-b from-black/90 via-black/60 to-transparent pt-4 pb-12 px-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex-1 min-w-0 basis-72 max-w-[560px] pointer-events-auto">
@@ -1070,12 +846,20 @@ export default function Theater3D({
       </div>
 
       {/* SEAT-VIEW BANNER */}
-      {viewingSeat && isSeatViewMode && (
-        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
-          <div className="bg-slate-900/90 backdrop-blur-xl border border-white/15 rounded-full px-4 py-1.5 text-xs text-gray-300 shadow-xl">
-            View from <span className="font-bold text-white">Row {viewingSeat.row} · Seat {viewingSeat.number}</span>
-            <span className="text-gray-500"> · drag to look around · ← ↑ ↓ → to move</span>
-            <button onClick={resetView} className="ml-3 font-bold text-amber-400 hover:text-amber-300 pointer-events-auto">Exit view</button>
+      {viewingSeat && isSeatViewMode && metrics && (
+        <div className="absolute top-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+          <div className="bg-black/75 backdrop-blur-xl border border-white/10 rounded-2xl px-4 py-2 text-xs text-gray-300 shadow-xl pointer-events-auto">
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+              <span>View from <b className="text-white">Row {viewingSeat.row} · Seat {viewingSeat.number}</b></span>
+              <span className={`font-bold ${metrics.score >= 65 ? 'text-emerald-400' : metrics.score >= 45 ? 'text-amber-400' : 'text-orange-400'}`}>{metrics.rating} view</span>
+              <button onClick={toggleTrailerSound} className="font-bold text-gray-300 hover:text-white">{trailerMuted ? 'Sound on' : 'Sound off'}</button>
+              <button onClick={() => setShowMiniMap(v => !v)} className="font-bold text-gray-300 hover:text-white">Seat map</button>
+              <button onClick={toggleFullscreen} className="font-bold text-gray-300 hover:text-white">Full screen</button>
+              <button onClick={resetView} className="font-bold text-amber-400 hover:text-amber-300">Exit view</button>
+            </div>
+            <p className="mt-1 text-center text-[11px] text-gray-400">
+              {metrics.distance.toFixed(1)} m to screen · fills {Math.round(metrics.width)}° across · head tilt {Math.abs(Math.round(metrics.tilt))}° {metrics.tilt >= 0 ? 'up' : 'down'} · {Math.round(metrics.offCentre)}° off centre
+            </p>
           </div>
         </div>
       )}
@@ -1096,12 +880,12 @@ export default function Theater3D({
 
       {/* BOTTOM BAR */}
       <div className="absolute bottom-0 left-0 right-0 z-20 pointer-events-none">
-        <div className="bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-12 pb-4 px-5">
+        <div className={`px-5 pb-4 ${isSeatViewMode ? 'pt-2' : 'bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-12'}`}>
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-400 pointer-events-auto">
+            <div className={`flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-400 pointer-events-auto ${isSeatViewMode ? 'invisible' : ''}`}>
               {([
                 ['Standard', 'bg-slate-500'], ['Premium', 'bg-blue-500'], ['VIP', 'bg-purple-500'],
-                ['Accessible', 'bg-teal-500'], ['Selected', 'bg-emerald-400'], ['Booked', 'bg-slate-800 border border-white/20'],
+                ['Accessible', 'bg-teal-500'], ['Selected', 'bg-emerald-400'], ['Booked', 'bg-red-950 border border-red-800'],
               ] as const).map(([label, cls]) => (
                 <span key={label} className="flex items-center gap-1.5">
                   <span className={`w-2.5 h-2.5 rounded-sm ${cls}`} />{label}
