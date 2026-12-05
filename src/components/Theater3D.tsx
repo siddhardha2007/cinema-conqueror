@@ -9,6 +9,7 @@ import {
   Grid3X3, Ticket, CreditCard, X, Check, Maximize2,
   ChevronDown, ChevronRight, Armchair, Sparkles, Sun, SunDim,
 } from 'lucide-react';
+import { TheaterInterior, Proscenium } from './theater/TheaterInterior';
 
 // --- TYPES ---
 export interface Seat {
@@ -468,7 +469,7 @@ const PremiumSeat3D = React.memo(PremiumSeat3DImpl, (a, b) =>
 );
 
 // --- PREMIUM THEATER SCREEN ---
-function PremiumTheaterScreen({ movieTitle }: { movieTitle: string }) {
+function PremiumTheaterScreen() {
   const screenRef = useRef<THREE.Mesh>(null);
 
   useFrame((state) => {
@@ -478,22 +479,7 @@ function PremiumTheaterScreen({ movieTitle }: { movieTitle: string }) {
 
   return (
     <group position={[0, SCREEN_Y, SCREEN_Z]}>
-      <mesh position={[0, 0, -1.2]} receiveShadow>
-        <boxGeometry args={[42, 20, 0.5]} />
-        <meshStandardMaterial color="#0a0a15" roughness={0.9} />
-      </mesh>
-      {[-1, 1].map(side => (
-        <group key={side} position={[side * (SCREEN_WIDTH / 2 + 2), 0, -0.8]}>
-          <mesh castShadow>
-            <boxGeometry args={[3, SCREEN_HEIGHT + 4, 0.3]} />
-            <meshStandardMaterial color="#1a1a2e" roughness={0.6} metalness={0.4} />
-          </mesh>
-          <mesh position={[0, 0, 0.2]}>
-            <boxGeometry args={[0.1, SCREEN_HEIGHT + 4, 0.05]} />
-            <meshStandardMaterial color="#3b82f6" emissive="#3b82f6" emissiveIntensity={2} />
-          </mesh>
-        </group>
-      ))}
+      <Proscenium screenWidth={SCREEN_WIDTH} screenHeight={SCREEN_HEIGHT} />
       <mesh position={[0, 0, -0.15]} castShadow>
         <boxGeometry args={[SCREEN_WIDTH + 2, SCREEN_HEIGHT + 1.5, 0.2]} />
         <meshStandardMaterial color="#0f0f1e" roughness={0.4} metalness={0.6} />
@@ -512,215 +498,10 @@ function PremiumTheaterScreen({ movieTitle }: { movieTitle: string }) {
       <pointLight position={[-8, 2, 3]} intensity={2} distance={20} color="#5577dd" />
       <pointLight position={[8, 2, 3]} intensity={2} distance={20} color="#5577dd" />
 
-      {[-1, 1].map(side => (
-        <group key={side} position={[side * (SCREEN_WIDTH / 2 + 3), 0, 0.5]}>
-          {Array.from({ length: 6 }, (_, i) => (
-            <mesh key={i} position={[side * (i * 0.5), 0, Math.sin(i * 0.7) * 0.2]} castShadow receiveShadow>
-              <boxGeometry args={[0.4, SCREEN_HEIGHT + 4, 0.15]} />
-              <meshStandardMaterial color={i % 2 === 0 ? '#8b1a1a' : '#a52828'} roughness={0.95} />
-            </mesh>
-          ))}
-        </group>
-      ))}
-      <mesh position={[0, SCREEN_HEIGHT / 2 + 2.5, 0.8]} rotation={[0, 0, Math.PI / 2]} castShadow>
-        <cylinderGeometry args={[0.12, 0.12, SCREEN_WIDTH + 12, 12]} />
-        <meshStandardMaterial color="#8b7355" roughness={0.2} metalness={0.9} />
-      </mesh>
-      {[-1, 1].map(side => (
-        <mesh key={side} position={[side * (SCREEN_WIDTH / 2 + 6.5), SCREEN_HEIGHT / 2 + 2.5, 0.8]} castShadow>
-          <sphereGeometry args={[0.25, 12, 12]} />
-          <meshStandardMaterial color="#d4af37" roughness={0.2} metalness={0.9} emissive="#d4af37" emissiveIntensity={0.3} />
-        </mesh>
-      ))}
-      <mesh position={[0, SCREEN_HEIGHT / 2 + 2, 0.5]} castShadow>
-        <boxGeometry args={[SCREEN_WIDTH + 10, 2.2, 0.8]} />
-        <meshStandardMaterial color="#7a1a1a" roughness={0.9} />
-      </mesh>
-      <group position={[0, -SCREEN_HEIGHT / 2 - 1.5, 0.3]}>
-        <SafeText fontSize={0.6} color="#6b8cce" anchorX="center" letterSpacing={0.15}>NOW SHOWING</SafeText>
-        <SafeText position={[0, -0.8, 0]} fontSize={0.45} color="#9ab0d9" anchorX="center" letterSpacing={0.08} maxWidth={SCREEN_WIDTH - 2}>
-          {movieTitle.toUpperCase()}
-        </SafeText>
-      </group>
       <spotLight position={[0, SCREEN_HEIGHT / 2 + 3, 2]} angle={0.8} penumbra={0.5} intensity={2} distance={25} color="#8899cc" />
     </group>
   );
 }
-
-// --- WALL SCONCES (emissive only; no per-sconce lights) ---
-const SCONCES = (() => {
-  const p: { pos: Vec3; rot: Vec3 }[] = [];
-  for (let i = 0; i < 4; i++) {
-    p.push({ pos: [-17, 6, -4 + i * 8], rot: [0, Math.PI / 2, 0] });
-    p.push({ pos: [17, 6, -4 + i * 8], rot: [0, -Math.PI / 2, 0] });
-  }
-  return p;
-})();
-
-function WallSconces() {
-  return (
-    <group>
-      {SCONCES.map((s, i) => (
-        <group key={i} position={s.pos} rotation={s.rot}>
-          <mesh>
-            <cylinderGeometry args={[0.2, 0.25, 0.08, 6]} />
-            <meshStandardMaterial color="#c4982a" roughness={0.2} metalness={0.9} />
-          </mesh>
-          <mesh position={[0, 0, 0.2]}>
-            <sphereGeometry args={[0.12, 12, 12]} />
-            <meshStandardMaterial color="#fff5e0" transparent opacity={0.8} emissive="#ffe8b0" emissiveIntensity={1.2} />
-          </mesh>
-        </group>
-      ))}
-    </group>
-  );
-}
-
-// --- THEATER ENVIRONMENT ---
-const CEILING_LIGHT_POS: Vec3[] = [
-  [-10, 13.7, 0], [10, 13.7, 0], [-10, 13.7, 8], [10, 13.7, 8], [-10, 13.7, 16], [10, 13.7, 16],
-];
-
-const TheaterEnvironment = React.memo(function TheaterEnvironment({ lightsOn, rowCount }: { lightsOn: boolean; rowCount: number }) {
-  const { scene } = useThree();
-  const ceilingLights = useRef<(THREE.PointLight | null)[]>([]);
-
-  useEffect(() => {
-    scene.fog = new THREE.FogExp2('#05050a', 0.008);
-    return () => { scene.fog = null; };
-  }, [scene]);
-
-  useFrame((_, delta) => {
-    const target = lightsOn ? 14 : 3;
-    for (const l of ceilingLights.current) {
-      if (l && Math.abs(l.intensity - target) > 0.01) {
-        l.intensity = THREE.MathUtils.damp(l.intensity, target, 4, delta);
-      }
-    }
-  });
-
-  const steps = useMemo(
-    () => Array.from({ length: Math.max(rowCount, 1) }, (_, i) => ({ z: i * ROW_DEPTH + 1, y: i * ROW_RISE, index: i })),
-    [rowCount]
-  );
-
-  // Generated once. (Previously Math.random() ran in render, so stars jumped on every re-render.)
-  const stars = useMemo<Vec3[]>(
-    () => Array.from({ length: 40 }, () => [(Math.random() - 0.5) * 32, 13.5, (Math.random() - 0.5) * 35 + 5]),
-    []
-  );
-
-  return (
-    <group>
-      <mesh position={[0, -0.01, 2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[50, 60]} />
-        <meshStandardMaterial color="#14142a" roughness={0.95} />
-      </mesh>
-      <mesh position={[0, 0.008, 8]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[2.4, 24]} />
-        <meshStandardMaterial color="#2a0e0e" roughness={0.98} />
-      </mesh>
-      <mesh position={[-19, 7, 2]} rotation={[0, Math.PI / 2, 0]} receiveShadow>
-        <planeGeometry args={[52, 16]} />
-        <meshStandardMaterial color="#0f0f22" roughness={0.9} />
-      </mesh>
-      <mesh position={[19, 7, 2]} rotation={[0, -Math.PI / 2, 0]} receiveShadow>
-        <planeGeometry args={[52, 16]} />
-        <meshStandardMaterial color="#0f0f22" roughness={0.9} />
-      </mesh>
-      <mesh position={[0, 7, 25]} rotation={[0, Math.PI, 0]} receiveShadow>
-        <planeGeometry args={[40, 16]} />
-        <meshStandardMaterial color="#0a0a1a" roughness={0.95} />
-      </mesh>
-      <mesh position={[0, 14, 5]} rotation={[Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[40, 44]} />
-        <meshStandardMaterial color="#08081a" roughness={0.95} />
-      </mesh>
-
-      <WallSconces />
-
-      {/* Steps: emissive strip replaces the per-step pointLight */}
-      {steps.map(step => (
-        <group key={step.index}>
-          <mesh position={[0, step.y, step.z]} receiveShadow>
-            <boxGeometry args={[34, 0.5, ROW_DEPTH]} />
-            <meshStandardMaterial color="#1a1a32" roughness={0.7} />
-          </mesh>
-          <mesh position={[0, step.y + 0.25, step.z + 0.94]}>
-            <boxGeometry args={[34, 0.5, 0.04]} />
-            <meshStandardMaterial color="#12122a" roughness={0.8} />
-          </mesh>
-          <mesh position={[0, step.y + 0.26, step.z + 0.93]}>
-            <boxGeometry args={[30, 0.03, 0.03]} />
-            <meshBasicMaterial color="#3a5a9a" />
-          </mesh>
-        </group>
-      ))}
-
-      {([[-17, 6.5, 22], [17, 6.5, 22]] as Vec3[]).map((pos, i) => (
-        <group key={i} position={pos} rotation={[0, i === 0 ? Math.PI / 2 : -Math.PI / 2, 0]}>
-          <RoundedBox args={[1.8, 0.55, 0.08]} radius={0.05} smoothness={3}>
-            <meshStandardMaterial color="#059669" emissive="#059669" emissiveIntensity={1.8} />
-          </RoundedBox>
-          <SafeText position={[0, 0, 0.05]} fontSize={0.25} color="#fff" anchorX="center">EXIT</SafeText>
-        </group>
-      ))}
-
-      <group>
-        {CEILING_LIGHT_POS.map((pos, i) => (
-          <group key={i} position={pos}>
-            <mesh>
-              <cylinderGeometry args={[0.4, 0.5, 0.15, 12]} />
-              <meshStandardMaterial color="#1a1a2e" roughness={0.4} metalness={0.6} />
-            </mesh>
-            <mesh position={[0, -0.05, 0]}>
-              <cylinderGeometry args={[0.38, 0.38, 0.05, 12]} />
-              <meshStandardMaterial color="#ffffff" transparent opacity={0.3} emissive="#ffe8c8" emissiveIntensity={0.5} />
-            </mesh>
-            <pointLight ref={el => { ceilingLights.current[i] = el; }} intensity={0.15} distance={14} color="#ffe8c8" />
-          </group>
-        ))}
-      </group>
-
-      {/* Projector booth */}
-      <group position={[0, 12, 23]}>
-        <mesh castShadow receiveShadow>
-          <boxGeometry args={[4.5, 3, 4]} />
-          <meshStandardMaterial color="#0f0f22" roughness={0.6} />
-        </mesh>
-        <mesh position={[0, 0.3, -2.05]}>
-          <planeGeometry args={[3, 1.5]} />
-          <meshStandardMaterial color="#1a1a3e" transparent opacity={0.6} />
-        </mesh>
-        <group position={[0, -0.2, -1.5]}>
-          <mesh castShadow rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.25, 0.25, 0.8, 12]} />
-            <meshStandardMaterial color="#2a2a3e" roughness={0.2} metalness={0.8} />
-          </mesh>
-          <mesh position={[0, 0, -0.45]} rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.18, 0.15, 0.1, 12]} />
-            <meshStandardMaterial color="#88aacc" transparent opacity={0.8} emissive="#88aacc" emissiveIntensity={0.5} />
-          </mesh>
-          {/* The only shadow-casting light in the scene */}
-          <spotLight position={[0, 0, -0.5]} angle={0.25} penumbra={0.4} intensity={3} distance={45} color="#d4ddff" castShadow />
-        </group>
-      </group>
-
-      {([[-18, SCREEN_Y - 2, SCREEN_Z + 2], [18, SCREEN_Y - 2, SCREEN_Z + 2], [-18, SCREEN_Y + 2, SCREEN_Z + 2], [18, SCREEN_Y + 2, SCREEN_Z + 2]] as Vec3[]).map((pos, i) => (
-        <RoundedBox key={i} args={[0.6, 2, 0.8]} radius={0.08} smoothness={3} position={pos} castShadow>
-          <meshStandardMaterial color="#0a0a1a" roughness={0.7} />
-        </RoundedBox>
-      ))}
-
-      {stars.map((pos, i) => (
-        <mesh key={i} position={pos}>
-          <sphereGeometry args={[0.02, 6, 6]} />
-          <meshBasicMaterial color="#ffffff" />
-        </mesh>
-      ))}
-    </group>
-  );
-});
 
 // --- ROW LABELS ---
 function RowLabels({ rows }: { rows: string[] }) {
@@ -1161,12 +942,14 @@ export default function Theater3D({
         onCreated={({ gl, scene, camera }) => { rootRef.current = { gl, scene, camera }; }}
         className="absolute inset-0"
       >
-        <color attach="background" args={['#05050a']} />
-        <ambientLight intensity={0.9} />
-        <hemisphereLight args={['#99aadd', '#2a2a4a', 1]} />
+        <color attach="background" args={['#0d0710']} />
+        <ambientLight intensity={1.4} color="#ffe9d6" />
+        <hemisphereLight args={['#d8c8f0', '#4a262a', 1.3]} />
 
-        <TheaterEnvironment lightsOn={lightsOn} rowCount={rowNames.length} />
-        <PremiumTheaterScreen movieTitle={selectedMovie.title} />
+        <TheaterInterior lightsOn={lightsOn} rowCount={rowNames.length} movieTitle={selectedMovie.title}
+          screenZ={SCREEN_Z} screenY={SCREEN_Y} screenWidth={SCREEN_WIDTH} screenHeight={SCREEN_HEIGHT}
+          rowDepth={ROW_DEPTH} rowRise={ROW_RISE} />
+        <PremiumTheaterScreen />
         <RowLabels rows={rowNames} />
 
         {seats.map(seat => {
