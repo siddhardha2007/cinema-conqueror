@@ -6,11 +6,12 @@ import * as THREE from 'three';
 import {
   RotateCcw, Eye, Film, Clock, Volume2, VolumeX, Camera,
   Grid3X3, Ticket, CreditCard, X, Check, Maximize2,
-  ChevronDown, ChevronRight, Armchair, Sparkles, Sun, SunDim,
+  ChevronDown, ChevronLeft, ChevronRight, Armchair, Sparkles, Sun, SunDim,
 } from 'lucide-react';
 import { TheaterInterior } from './theater/TheaterInterior';
 import { Seats, type SeatItem } from './theater/Seats';
 import { SCREEN, SCREEN_CENTER_Y, columnX, eyeOf, rowFloor, rowZ, viewMetrics } from './theater/geometry';
+import { fitHall, requestMotionAccess, useMotionLook, useViewport } from './theater/mobile';
 import { GRID } from '../data/hallLayout';
 
 // --- TYPES ---
@@ -48,6 +49,8 @@ interface Theater3DProps {
   onCheckout?: () => void;
   /** Optional: start seated in this seat. */
   initialSeatId?: string | null;
+  /** Optional: on phones the theatre fills the screen; this leaves it. */
+  onExit?: () => void;
 }
 
 interface CameraTarget {
@@ -76,6 +79,9 @@ const TYPE_BADGE: Record<Seat['type'], string> = { standard: 'bg-gray-500', prem
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
 
+const CHIP = 'flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-semibold';
+const CHIP_OFF = 'border-white/15 bg-black/60 text-gray-200';
+
 // --- DATA ---
 const movies: Movie[] = [
   { id: '1', title: 'The Dark Knight', image: 'https://image.tmdb.org/t/p/w300/qJ2tW6WMUDux911BTUgMe1YdBGm.jpg', video: 'https://www.youtube.com/watch?v=EXeTwQWrcwY', description: 'Batman faces the Joker who wants to plunge Gotham into anarchy.', duration: '2h 32m', rating: 'PG-13', genre: 'Action • Crime' },
@@ -91,6 +97,24 @@ const showtimes: Showtime[] = [
   { id: '4', time: '7:00 PM', label: 'Evening' },
   { id: '5', time: '9:30 PM', label: 'Late Night' },
 ];
+
+const DESKTOP_VIEWS: Record<ViewMode, CameraTarget> = {
+  default: { position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT },
+  topdown: { position: new THREE.Vector3(0, 40, 22), lookAt: new THREE.Vector3(0, 0, 18) },
+  front: { position: new THREE.Vector3(0, SCREEN_CENTER_Y, 17), lookAt: new THREE.Vector3(0, SCREEN_CENTER_Y, 0) },
+  side: { position: new THREE.Vector3(34, 13, 19), lookAt: new THREE.Vector3(0, 4, 15) },
+};
+
+/** Camera for an overview. Phones get a view fitted to their shape, looking down more when upright. */
+function overview(mode: ViewMode, view: { compact: boolean; portrait: boolean; aspect: number; height: number }): CameraTarget {
+  if (!view.compact || mode === 'front') return DESKTOP_VIEWS[mode];
+  const direction: Record<Exclude<ViewMode, 'front'>, Vec3> = {
+    default: view.portrait ? [0, 0.8, 0.6] : [0, 0.62, 0.78],
+    topdown: [0, 1, 0.12],
+    side: [0.85, 0.45, 0.3],
+  };
+  return fitHall(direction[mode], view.aspect, view.height);
+}
 
 // --- SAFE TEXT: a slow or blocked font only hides the label, not the whole scene ---
 function SafeText(props: React.ComponentProps<typeof Text>) {
@@ -198,11 +222,15 @@ const useAudio = () => {
 };
 
 // --- CAMERA CONTROLLER ---
-function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
+function CameraController({ target, isAnimating, hold, compact, frontView, motion, onDone, controlsRef }: {
   target: CameraTarget;
   isAnimating: boolean;
   /** Keep the camera pinned on the target after arriving (seat view). */
   hold: boolean;
+  compact: boolean;
+  frontView: boolean;
+  /** Seat view: turn your head by moving the phone. */
+  motion: boolean;
   onDone: () => void;
   controlsRef: React.MutableRefObject<OrbitControlsImpl | null>;
 }) {
@@ -210,10 +238,13 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
   const gl = useThree(s => s.gl);
   const events = useThree(s => s.events);
   const look = useRef({ yaw: 0, pitch: 0 });
+  const tilt = useRef({ yaw: 0, pitch: 0 });
+  useMotionLook(hold && motion, tilt);
   const aim = useMemo(() => ({ dir: new THREE.Vector3(), angles: new THREE.Spherical(), point: new THREE.Vector3() }), []);
   const progress = useRef(0);
   const startPos = useRef(new THREE.Vector3());
   const startTarget = useRef(new THREE.Vector3());
+  const flight = useRef<CameraTarget | null>(null);
 
   // A new seat starts facing the screen again.
   useEffect(() => { look.current.yaw = 0; look.current.pitch = 0; }, [target]);
@@ -247,17 +278,15 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
     };
   }, [hold, events.connected, gl]);
 
-  useEffect(() => {
-    if (!isAnimating) return;
-    progress.current = 0;
-    startPos.current.copy(camera.position);
-    if (controlsRef.current) startTarget.current.copy(controlsRef.current.target);
-  }, [isAnimating, target, camera, controlsRef]);
-
   useFrame((_, delta) => {
     // Seated: a natural wide lens; on narrow screens widen it so about 70° still fits across.
     const across = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(35)) / camera.aspect);
-    const fov = hold ? THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(across), 62, 95) : 50;
+    let fov = hold ? THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(across), compact ? 46 : 62, 95) : 50;
+    if (!hold && frontView && compact) {
+      // keep the whole screen in the picture on a narrow display
+      const wide = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(29)) / camera.aspect);
+      fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(wide), 50, 95);
+    }
     if (Math.abs(camera.fov - fov) > 0.05) {
       camera.fov = THREE.MathUtils.damp(camera.fov, fov, 6, delta);
       camera.updateProjectionMatrix();
@@ -268,12 +297,20 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
         camera.position.copy(target.position);
         controlsRef.current?.target.copy(target.lookAt);
         aim.angles.setFromVector3(aim.dir.copy(target.lookAt).sub(target.position));
-        aim.angles.theta += look.current.yaw;
-        aim.angles.phi = THREE.MathUtils.clamp(aim.angles.phi - look.current.pitch, 0.15, Math.PI - 0.15);
+        aim.angles.theta += look.current.yaw + tilt.current.yaw;
+        aim.angles.phi = THREE.MathUtils.clamp(aim.angles.phi - look.current.pitch - tilt.current.pitch, 0.15, Math.PI - 0.15);
         camera.lookAt(aim.point.setFromSpherical(aim.angles).add(target.position));
       }
       return;
     }
+    // The flight is tracked here, in the render loop: React can lag a few frames behind it on slow phones.
+    if (flight.current !== target) {
+      flight.current = target;
+      progress.current = 0;
+      startPos.current.copy(camera.position);
+      if (controlsRef.current) startTarget.current.copy(controlsRef.current.target);
+    }
+    if (progress.current >= 1) return; // arrived; waiting for isAnimating to clear
     progress.current = Math.min(progress.current + delta * 1.5, 1);
     const t = easeInOutCubic(progress.current);
     camera.position.lerpVectors(startPos.current, target.position, t);
@@ -284,7 +321,7 @@ function CameraController({ target, isAnimating, hold, onDone, controlsRef }: {
     } else {
       camera.lookAt(target.lookAt);
     }
-    if (progress.current >= 1) { progress.current = 0; onDone(); }
+    if (progress.current >= 1) onDone();
   });
   return null;
 }
@@ -502,9 +539,15 @@ function BookingModal({ isOpen, onClose, onConfirm, selectedSeats, movie, showti
 // MAIN COMPONENT
 // ========================================
 export default function Theater3D({
-  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId,
+  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId, onExit,
 }: Theater3DProps) {
-  const [cameraTarget, setCameraTarget] = useState<CameraTarget>({ position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT });
+  const viewport = useViewport();
+  const { compact, portrait } = viewport;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const [cameraTarget, setCameraTarget] = useState<CameraTarget>(() => overview('default', viewport));
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [motionLook, setMotionLook] = useState(false);
   const [isAnimating, setIsAnimating] = useState(false);
   const [viewingSeatId, setViewingSeatId] = useState<string | null>(null);
   const [selectedMovie, setSelectedMovie] = useState<Movie>(movies[0]);
@@ -557,7 +600,7 @@ export default function Theater3D({
   }, []);
 
   const flyTo = useCallback((t: CameraTarget) => {
-    setCameraTarget(t);
+    setCameraTarget({ ...t }); // always a new flight, even back to the same spot
     setIsAnimating(true);
   }, []);
 
@@ -568,6 +611,15 @@ export default function Theater3D({
     setViewingSeatId(seat.id);
     setIsSeatViewMode(true);
   }, [seatPositions, flyTo]);
+
+  // Re-frame the hall when the phone is turned (a seated viewer stays in the seat).
+  const seatedRef = useRef(false);
+  seatedRef.current = isSeatViewMode;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  useEffect(() => {
+    if (!seatedRef.current) flyTo(overview(viewModeRef.current, viewportRef.current));
+  }, [compact, portrait, flyTo]);
 
   const startSeatDone = useRef(false);
   useEffect(() => {
@@ -603,14 +655,28 @@ export default function Theater3D({
   };
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const toggleFullscreen = () => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void containerRef.current?.requestFullscreen?.();
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) { await document.exitFullscreen(); return; }
+      await containerRef.current?.requestFullscreen();
+      // phones that allow it also turn sideways
+      const orientation = window.screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+      if (compact) await orientation.lock?.('landscape');
+    } catch { /* not supported on this device */ }
+  };
+  const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
+  const canMotion = compact && typeof window !== 'undefined' && 'DeviceOrientationEvent' in window;
+
+  const toggleMotion = async () => {
+    if (motionLook) { setMotionLook(false); return; }
+    if (await requestMotionAccess()) { setMotionLook(true); showNotice('Move your phone to look around'); }
+    else showNotice('Motion sensors are not available here');
   };
 
   const resetView = useCallback(() => {
     if (soundEnabled) playSound('click');
-    flyTo({ position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT });
+    flyTo(overview('default', viewportRef.current));
+    setMotionLook(false);
     setViewingSeatId(null);
     setViewMode('default');
     setIsSeatViewMode(false);
@@ -621,13 +687,8 @@ export default function Theater3D({
     setViewMode(mode);
     setIsSeatViewMode(false);
     setViewingSeatId(null);
-    const views: Record<ViewMode, CameraTarget> = {
-      default: { position: DEFAULT_CAMERA_POS, lookAt: DEFAULT_LOOK_AT },
-      topdown: { position: new THREE.Vector3(0, 40, 22), lookAt: new THREE.Vector3(0, 0, 18) },
-      front: { position: new THREE.Vector3(0, SCREEN_CENTER_Y, 17), lookAt: new THREE.Vector3(0, SCREEN_CENTER_Y, 0) },
-      side: { position: new THREE.Vector3(34, 13, 19), lookAt: new THREE.Vector3(0, 4, 15) },
-    };
-    flyTo(views[mode]);
+    setMotionLook(false);
+    flyTo(overview(mode, viewportRef.current));
   }, [soundEnabled, playSound, flyTo]);
 
   const showBestSeats = useCallback(() => {
@@ -750,11 +811,13 @@ export default function Theater3D({
   ];
 
   return (
-    <div ref={containerRef} className="relative w-full h-[100dvh] min-h-[560px] max-h-[900px] bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 rounded-2xl overflow-hidden shadow-2xl border border-slate-800/80">
+    <div ref={containerRef} className={`bg-slate-950 overflow-hidden select-none ${compact
+      ? 'fixed inset-0 z-[55] h-[100dvh] w-full'
+      : 'relative w-full h-[100dvh] min-h-[560px] max-h-[900px] rounded-2xl shadow-2xl border border-slate-800/80'}`}>
       {/* 3D CANVAS */}
       <Canvas
-        dpr={[1, 1.75]}
-        camera={{ position: DEFAULT_CAMERA_POS.toArray() as Vec3, fov: 50, near: 0.08, far: 200 }}
+        dpr={compact ? [1, 1.5] : [1, 1.75]}
+        camera={{ position: cameraTarget.position.toArray() as Vec3, fov: 50, near: 0.08, far: 250 }}
         gl={{ antialias: true }}
         onCreated={({ gl, scene, camera }) => { rootRef.current = { gl, scene, camera }; }}
         className="absolute inset-0"
@@ -764,10 +827,11 @@ export default function Theater3D({
         <RowLabels rows={rowNames} ends={rowEnds} />
         <Seats seats={seatItems} hoveredId={hoveredId} onHover={setHoveredId} onPick={pickSeat} />
 
-        {hoveredSeat && hoveredPos && <SeatTooltip seat={hoveredSeat} position={hoveredPos} />}
+        {!compact && hoveredSeat && hoveredPos && <SeatTooltip seat={hoveredSeat} position={hoveredPos} />}
 
         {youtubeId && <Trailer videoId={youtubeId} frameRef={frameRef} />}
-        <CameraController target={cameraTarget} isAnimating={isAnimating} hold={isSeatViewMode} onDone={() => setIsAnimating(false)} controlsRef={controlsRef} />
+        <CameraController target={cameraTarget} isAnimating={isAnimating} hold={isSeatViewMode} compact={compact} frontView={viewMode === 'front'}
+          motion={motionLook} onDone={() => setIsAnimating(false)} controlsRef={controlsRef} />
         <OrbitControls
           ref={controlsRef}
           makeDefault
@@ -775,14 +839,14 @@ export default function Theater3D({
           enableDamping
           dampingFactor={0.08}
           minDistance={2}
-          maxDistance={60}
+          maxDistance={140}
           maxPolarAngle={viewMode === 'front' ? Math.PI * 0.75 : Math.PI / 2.05}
           target={DEFAULT_LOOK_AT}
         />
       </Canvas>
 
       {/* TOP CONTROLS: hidden while seated, so nothing covers the picture */}
-      <div className={`absolute top-0 left-0 right-0 z-20 pointer-events-none ${isSeatViewMode ? 'hidden' : ''}`}>
+      <div className={`absolute top-0 left-0 right-0 z-20 pointer-events-none ${isSeatViewMode || compact ? 'hidden' : ''}`}>
         <div className="bg-gradient-to-b from-black/90 via-black/60 to-transparent pt-4 pb-12 px-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex-1 min-w-0 basis-72 max-w-[560px] pointer-events-auto">
@@ -864,17 +928,66 @@ export default function Theater3D({
         </div>
       </div>
 
+      {/* PHONE CONTROLS: two slim rows, the rest of the screen is the hall */}
+      {compact && !isSeatViewMode && (
+        <div className="absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 to-transparent px-2 pb-6 pt-[max(0.5rem,env(safe-area-inset-top))]">
+          <div className={portrait ? 'space-y-2' : 'flex items-center gap-2'}>
+          <div className={`flex min-w-0 items-center gap-2 ${portrait ? '' : 'w-[44%] shrink-0'}`}>
+            {onExit && <button onClick={onExit} className={`${CHIP} ${CHIP_OFF}`}><ChevronLeft className="h-4 w-4" />Seat map</button>}
+            <button onClick={() => setMenuOpen(v => !v)} aria-expanded={menuOpen} className={`${CHIP} ${CHIP_OFF} min-w-0 flex-1 justify-center`}>
+              <Film className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{selectedMovie.title} · {selectedShowtime.time}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            </button>
+            <button onClick={toggleTrailerSound} aria-label={trailerMuted ? 'Turn trailer sound on' : 'Mute trailer'} className={`${CHIP} ${CHIP_OFF}`}>
+              {trailerMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+          </div>
+          <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto">
+            {viewButtons.map(({ m, l }) => (
+              <button key={m} onClick={() => changeView(m)} className={`${CHIP} ${viewMode === m ? 'border-white/40 bg-white/20 text-white' : CHIP_OFF}`}>
+                {m === 'default' ? 'Hall' : l}
+              </button>
+            ))}
+            <button onClick={showBestSeats} className={`${CHIP} border-amber-500/40 bg-amber-500/25 text-amber-300`}><Sparkles className="h-3.5 w-3.5" />Best</button>
+            <button onClick={() => setLightsOn(v => !v)} className={`${CHIP} ${CHIP_OFF}`}>Lights</button>
+            <button onClick={() => setShowMiniMap(v => !v)} className={`${CHIP} ${CHIP_OFF}`}>Mini map</button>
+            {canFullscreen && <button onClick={toggleFullscreen} className={`${CHIP} ${CHIP_OFF}`}>Full screen</button>}
+          </div>
+          </div>
+          {menuOpen && (
+            <div className="mt-2 max-h-[50dvh] space-y-3 overflow-y-auto rounded-xl border border-white/15 bg-slate-950/95 p-3">
+              <div className="flex flex-wrap gap-2">
+                {movies.map(movie => (
+                  <button key={movie.id} onClick={() => changeShow(movie, selectedShowtime)}
+                    className={`${CHIP} ${selectedMovie.id === movie.id ? 'border-blue-400/60 bg-blue-600/40 text-white' : CHIP_OFF}`}>{movie.title}</button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {showtimes.map(st => (
+                  <button key={st.id} onClick={() => { changeShow(selectedMovie, st); setMenuOpen(false); }}
+                    className={`${CHIP} ${selectedShowtime.id === st.id ? 'border-emerald-400/60 bg-emerald-600/40 text-emerald-200' : CHIP_OFF}`}>{st.time}</button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* SEAT-VIEW BANNER */}
       {viewingSeat && isSeatViewMode && metrics && (
-        <div className="absolute top-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+        <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] left-3 right-3 z-20 flex justify-center pointer-events-none">
           <div className="bg-black/75 backdrop-blur-xl border border-white/10 rounded-2xl px-4 py-2 text-xs text-gray-300 shadow-xl pointer-events-auto">
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <span>View from <b className="text-white">Row {viewingSeat.row} · Seat {viewingSeat.number}</b></span>
               <span className={`font-bold ${metrics.score >= 65 ? 'text-emerald-400' : metrics.score >= 45 ? 'text-amber-400' : 'text-orange-400'}`}>{metrics.rating} view</span>
-              <button onClick={toggleTrailerSound} className="font-bold text-gray-300 hover:text-white">{trailerMuted ? 'Sound on' : 'Sound off'}</button>
-              <button onClick={() => setShowMiniMap(v => !v)} className="font-bold text-gray-300 hover:text-white">Seat map</button>
-              <button onClick={toggleFullscreen} className="font-bold text-gray-300 hover:text-white">Full screen</button>
-              <button onClick={resetView} className="font-bold text-amber-400 hover:text-amber-300">Exit view</button>
+              {!compact && (
+                <>
+                  <button onClick={toggleTrailerSound} className="font-bold text-gray-300 hover:text-white">{trailerMuted ? 'Sound on' : 'Sound off'}</button>
+                  <button onClick={() => setShowMiniMap(v => !v)} className="font-bold text-gray-300 hover:text-white">Seat map</button>
+                  <button onClick={toggleFullscreen} className="font-bold text-gray-300 hover:text-white">Full screen</button>
+                  <button onClick={resetView} className="font-bold text-amber-400 hover:text-amber-300">Exit view</button>
+                </>
+              )}
             </div>
             <p className="mt-1 text-center text-[11px] text-gray-400">
               {metrics.distance.toFixed(1)} m to screen · fills {Math.round(metrics.width)}° across · head tilt {Math.abs(Math.round(metrics.tilt))}° {metrics.tilt >= 0 ? 'up' : 'down'} · {Math.round(metrics.offCentre)}° off centre
@@ -883,9 +996,23 @@ export default function Theater3D({
         </div>
       )}
 
+      {/* PHONE SEAT-VIEW CONTROLS: within thumb reach */}
+      {compact && isSeatViewMode && (
+        <div className={`absolute z-30 flex flex-col gap-2 px-2 ${portrait ? 'inset-x-0 bottom-24 items-center' : 'bottom-3 left-0 right-60 items-start'}`}>
+          {portrait && <p className="rounded-full bg-black/60 px-3 py-1 text-[11px] text-gray-300">Turn your phone sideways for a bigger picture</p>}
+          <div className={`flex gap-2 ${portrait ? 'flex-wrap justify-center' : 'max-w-full overflow-x-auto'}`}>
+            <button onClick={resetView} className={`${CHIP} border-amber-500/40 bg-amber-500/25 text-amber-300`}>Exit view</button>
+            {canMotion && <button onClick={toggleMotion} aria-pressed={motionLook} className={`${CHIP} ${motionLook ? 'border-emerald-400/60 bg-emerald-600/50 text-white' : CHIP_OFF}`}>Move to look</button>}
+            <button onClick={toggleTrailerSound} className={`${CHIP} ${CHIP_OFF}`}>{trailerMuted ? 'Sound on' : 'Sound off'}</button>
+            <button onClick={() => setShowMiniMap(v => !v)} className={`${CHIP} ${CHIP_OFF}`}>Mini map</button>
+            {canFullscreen && <button onClick={toggleFullscreen} className={`${CHIP} ${CHIP_OFF}`}>Full screen</button>}
+          </div>
+        </div>
+      )}
+
       {/* MINI MAP */}
       {showMiniMap && (
-        <div className="absolute bottom-24 right-5 z-20">
+        <div className={`absolute z-30 ${compact ? (portrait ? 'bottom-44 left-1/2 -translate-x-1/2' : 'bottom-16 right-2') : 'bottom-24 right-5'}`}>
           <MiniMap seats={seats} selectedIds={selectedIds} onSeatClick={handleSeatClick} />
         </div>
       )}
@@ -899,9 +1026,9 @@ export default function Theater3D({
 
       {/* BOTTOM BAR */}
       <div className="absolute bottom-0 left-0 right-0 z-20 pointer-events-none">
-        <div className={`px-5 pb-4 ${isSeatViewMode ? 'pt-2' : 'bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-12'}`}>
+        <div className={`${compact ? 'px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]' : 'px-5 pb-4'} ${isSeatViewMode ? 'pt-2' : 'bg-gradient-to-t from-black/95 via-black/70 to-transparent ' + (compact ? 'pt-6' : 'pt-12')}`}>
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className={`flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-400 pointer-events-auto ${isSeatViewMode ? 'invisible' : ''}`}>
+            <div className={`flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-400 pointer-events-auto ${isSeatViewMode ? (compact ? 'hidden' : 'invisible') : compact && !portrait ? 'hidden' : ''}`}>
               {([
                 ['Recliner', 'bg-purple-500'], ['First Class', 'bg-blue-500'], ['Second Class', 'bg-slate-500'],
                 ['Selected', 'bg-emerald-400'], ['Sold', 'bg-red-950 border border-red-800'],
@@ -912,7 +1039,7 @@ export default function Theater3D({
               ))}
             </div>
 
-            <div className="flex items-center gap-4 pointer-events-auto">
+            <div className="ml-auto flex items-center gap-4 pointer-events-auto">
               {selectedSeats.length > 0 ? (
                 <>
                   <div className="text-right">
@@ -927,7 +1054,7 @@ export default function Theater3D({
                   </button>
                 </>
               ) : (
-                <p className="text-xs text-gray-500">Click a seat to select it</p>
+                <p className="text-xs text-gray-500">{compact ? (isSeatViewMode ? '' : 'Tap a seat · pinch to zoom') : 'Click a seat to select it'}</p>
               )}
             </div>
           </div>

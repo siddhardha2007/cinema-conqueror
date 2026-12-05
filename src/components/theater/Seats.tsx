@@ -89,7 +89,7 @@ export function Seats({ seats, hoveredId, onHover, onPick }: {
         const s = seatAt(e);
         if (!s) return;
         e.stopPropagation();
-        if (e.delta <= 4) onPick(s.id); // larger movement means it was a drag
+        if (e.delta <= ((e.nativeEvent as PointerEvent).pointerType === 'touch' ? 12 : 4)) onPick(s.id); // larger movement means it was a drag
       }}
       onPointerMove={e => {
         const s = seatAt(e);
