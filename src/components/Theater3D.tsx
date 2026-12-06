@@ -975,8 +975,8 @@ export default function Theater3D({
 
       {/* SEAT-VIEW BANNER */}
       {viewingSeat && isSeatViewMode && metrics && (
-        <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] left-3 right-3 z-20 flex justify-center pointer-events-none">
-          <div className="bg-black/75 backdrop-blur-xl border border-white/10 rounded-2xl px-4 py-2 text-xs text-gray-300 shadow-xl pointer-events-auto">
+        <div className="absolute top-[max(0.5rem,env(safe-area-inset-top))] left-3 right-3 z-20 flex justify-center pointer-events-none">
+          <div className={`bg-black/70 backdrop-blur-xl border border-white/10 rounded-2xl text-xs ${compact && !portrait ? 'px-3 py-1' : 'px-4 py-2'} text-gray-300 shadow-xl pointer-events-auto`}>
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <span>View from <b className="text-white">Row {viewingSeat.row} · Seat {viewingSeat.number}</b></span>
               <span className={`font-bold ${metrics.score >= 65 ? 'text-emerald-400' : metrics.score >= 45 ? 'text-amber-400' : 'text-orange-400'}`}>{metrics.rating} view</span>
@@ -989,18 +989,20 @@ export default function Theater3D({
                 </>
               )}
             </div>
-            <p className="mt-1 text-center text-[11px] text-gray-400">
-              {metrics.distance.toFixed(1)} m to screen · fills {Math.round(metrics.width)}° across · head tilt {Math.abs(Math.round(metrics.tilt))}° {metrics.tilt >= 0 ? 'up' : 'down'} · {Math.round(metrics.offCentre)}° off centre
-            </p>
+            {!(compact && !portrait) && (
+              <p className="mt-1 text-center text-[11px] text-gray-400">
+                {metrics.distance.toFixed(1)} m to screen · fills {Math.round(metrics.width)}° across · head tilt {Math.abs(Math.round(metrics.tilt))}° {metrics.tilt >= 0 ? 'up' : 'down'} · {Math.round(metrics.offCentre)}° off centre
+              </p>
+            )}
           </div>
         </div>
       )}
 
       {/* PHONE SEAT-VIEW CONTROLS: within thumb reach */}
       {compact && isSeatViewMode && (
-        <div className={`absolute z-30 flex flex-col gap-2 px-2 ${portrait ? 'inset-x-0 bottom-24 items-center' : 'bottom-3 left-0 right-60 items-start'}`}>
+        <div className={`absolute z-30 flex flex-col gap-2 px-2 ${portrait ? 'inset-x-0 bottom-24 items-center' : 'left-2 top-12 items-start'}`}>
           {portrait && <p className="rounded-full bg-black/60 px-3 py-1 text-[11px] text-gray-300">Turn your phone sideways for a bigger picture</p>}
-          <div className={`flex gap-2 ${portrait ? 'flex-wrap justify-center' : 'max-w-full overflow-x-auto'}`}>
+          <div className={`flex gap-2 ${portrait ? 'flex-wrap justify-center' : 'flex-col'}`}>
             <button onClick={resetView} className={`${CHIP} border-amber-500/40 bg-amber-500/25 text-amber-300`}>Exit view</button>
             {canMotion && <button onClick={toggleMotion} aria-pressed={motionLook} className={`${CHIP} ${motionLook ? 'border-emerald-400/60 bg-emerald-600/50 text-white' : CHIP_OFF}`}>Move to look</button>}
             <button onClick={toggleTrailerSound} className={`${CHIP} ${CHIP_OFF}`}>{trailerMuted ? 'Sound on' : 'Sound off'}</button>

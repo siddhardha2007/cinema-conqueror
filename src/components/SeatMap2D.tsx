@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Seat } from '@/contexts/BookingContext';
 import { GRID, HALL_ROWS, SEAT_CLASSES } from '@/data/hallLayout';
 import { cn } from '@/lib/utils';
@@ -23,12 +23,28 @@ function LegendItem({ label, box }: { label: string; box: string }) {
 /** Booking-style seat plan: back of the hall at the top, screen at the bottom. */
 export function SeatMap2D({ seats, onToggle }: { seats: Seat[]; onToggle: (seat: Seat) => void }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const plan = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(1);
+  const [zoomedIn, setZoomedIn] = useState(false);
 
-  // On narrow screens start in the middle of the hall.
+  // Phones: shrink the whole plan to the screen width, like a booking app's overview.
+  // "Zoom in" returns to full-size seats that scroll sideways.
+  useEffect(() => {
+    const measure = () => {
+      const box = scroller.current, inner = plan.current;
+      if (!box || !inner) return;
+      setFit(Math.min(1, Math.max(0.4, (box.clientWidth - 8) / inner.scrollWidth)));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+  const scale = zoomedIn ? 1 : fit;
+
   useEffect(() => {
     const el = scroller.current;
     if (el) el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
-  }, [seats.length]);
+  }, [seats.length, zoomedIn]);
 
   const byPlace = new Map(seats.map(s => [`${s.row}:${s.column ?? s.number}`, s]));
   const columns = Array.from({ length: GRID.columns }, (_, i) => i);
@@ -36,7 +52,7 @@ export function SeatMap2D({ seats, onToggle }: { seats: Seat[]; onToggle: (seat:
   return (
     <div className="mx-auto max-w-4xl overflow-hidden rounded-2xl bg-white text-slate-700 shadow-2xl">
       <div ref={scroller} className="overflow-x-auto pt-5">
-        <div className="mx-auto w-max pr-3">
+        <div ref={plan} className="mx-auto w-max pr-3" style={scale < 1 ? { zoom: scale } : undefined}>
           {HALL_ROWS.map((hallRow, rowIndex) => {
             const classStarts = HALL_ROWS[rowIndex - 1]?.seatClass !== hallRow.seatClass;
             const price = seats.find(s => s.row === hallRow.row)?.price;
@@ -85,6 +101,13 @@ export function SeatMap2D({ seats, onToggle }: { seats: Seat[]; onToggle: (seat:
           </div>
         </div>
       </div>
+      {fit < 1 && (
+        <div className="flex justify-center border-t border-slate-200 bg-white py-2">
+          <button type="button" onClick={() => setZoomedIn(v => !v)} className="rounded-full border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-600">
+            {zoomedIn ? 'Fit whole hall' : 'Zoom in for bigger seats'}
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap justify-center gap-5 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs">
         <LegendItem label="Available" box="border-emerald-500 bg-white" />
         <LegendItem label="Selected" box="border-emerald-600 bg-emerald-600" />
