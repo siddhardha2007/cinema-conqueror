@@ -7,7 +7,7 @@ import { GRID, HALL_ROWS } from '../../data/hallLayout';
 export function useViewport() {
   const read = () => {
     const w = window.innerWidth, h = window.innerHeight;
-    return { aspect: w / h, height: h, portrait: h > w, compact: w < 768 || h <= 520 };
+    return { aspect: w / h, height: h, portrait: h > w, compact: w < 768 || h <= 600 || (w < 1100 && window.matchMedia('(pointer: coarse)').matches) };
   };
   const [view, setView] = useState(read);
   useEffect(() => {
