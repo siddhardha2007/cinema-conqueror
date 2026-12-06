@@ -79,8 +79,8 @@ const TheaterSelection = () => {
           }
           
           toast({
-            title: realTimeData ? "🎬 Live Data!" : "📍 Location Found!",
-            description: `Found ${foundTheaters.length} theaters ${realTimeData ? 'with real-time showtimes' : 'near you'}`,
+            title: "📍 Location Found!",
+            description: `Found ${foundTheaters.length} theaters near you`,
           });
         } catch (error) {
           console.error('❌ Error finding theaters:', error);
@@ -216,10 +216,12 @@ const TheaterSelection = () => {
                       {theater.location} • {theater.distance}
                     </div>
                   </div>
-                  <Badge variant="outline" className="text-cinema-gold border-cinema-gold">
-                    <Star className="h-3 w-3 mr-1 fill-current" />
-                    {theater.rating?.toFixed(1) || '4.0'}
-                  </Badge>
+                  {theater.rating > 0 && (
+                    <Badge variant="outline" className="text-cinema-gold border-cinema-gold">
+                      <Star className="h-3 w-3 mr-1 fill-current" />
+                      {theater.rating.toFixed(1)}
+                    </Badge>
+                  )}
                 </div>
 
                 {/* Amenities */}

@@ -1,5 +1,6 @@
 // Theater Discovery Service with MovieGlu API Integration
 import { supabase } from "@/integrations/supabase/client";
+import { fetchRealCinemas } from "./osmCinemas";
 
 export interface TheaterLocation {
   lat: number;
@@ -33,6 +34,15 @@ export interface Theater {
 
 export class TheaterDiscoveryService {
   async findNearbyTheaters(lat: number, lng: number, movieId?: string): Promise<Theater[]> {
+    // 1) Real cinemas near the user from OpenStreetMap (no key needed).
+    try {
+      const real = await fetchRealCinemas(lat, lng, movieId);
+      if (real.length > 0) return real;
+    } catch (error) {
+      console.warn('OpenStreetMap lookup failed, trying MovieGlu', error);
+    }
+
+    // 2) MovieGlu through the edge function, if it is configured.
     try {
       console.log('🎬 Fetching real-time theaters from MovieGlu...');
       

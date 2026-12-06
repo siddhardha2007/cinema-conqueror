@@ -4,6 +4,7 @@ import inception from "@/assets/inception.jpg";
 import interstellar from "@/assets/interstellar.jpg";
 import oppenheimer from "@/assets/oppenheimer.jpg";
 import { BASE_PRICE, GRID, HALL_ROWS, classPrice } from './hallLayout';
+import { seeded } from '@/lib/seeded';
 
 export const movies: Movie[] = [
   {
@@ -166,22 +167,6 @@ export const theaters: Theater[] = [
     ]
   }
 ];
-
-/** Small seeded random generator, so a show always has the same sold seats. */
-const seeded = (seed: string) => {
-  let h = 1779033703 ^ seed.length;
-  for (let i = 0; i < seed.length; i++) {
-    h = Math.imul(h ^ seed.charCodeAt(i), 3432918353);
-    h = (h << 13) | (h >>> 19);
-  }
-  let a = h >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-};
 
 /** The whole hall from `hallLayout`. `availableSeats` seats are free; the rest are sold, more often
  *  towards the back and the centre, as in a real house. The same `seed` (the show) gives the same hall. */
