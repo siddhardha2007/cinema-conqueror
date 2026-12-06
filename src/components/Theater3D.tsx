@@ -47,6 +47,8 @@ interface Theater3DProps {
   serviceFee?: number;
   /** Optional: if given, "Book Now" hands over to the parent instead of opening the built-in summary. */
   onCheckout?: () => void;
+  /** The movie the user booked. Its own trailer plays on the screen. */
+  movie?: { id: string; title: string; image?: string; trailer?: string; description?: string; duration?: string; genre?: string } | null;
   /** Optional: start seated in this seat. */
   initialSeatId?: string | null;
   /** Optional: on phones the theatre fills the screen; this leaves it. */
@@ -124,6 +126,23 @@ function SafeText(props: React.ComponentProps<typeof Text>) {
 // --- HELPERS ---
 const isBookedSeat = (s: Seat) => s.status === 'booked' || !!s.isBooked;
 const isSelectedSeat = (s: Seat) => s.status === 'selected' || !!s.isSelected;
+
+/** Picks the built-in entry for the booked movie (by title, then id); otherwise builds one from its own data. */
+function resolveMovie(m: Theater3DProps['movie']): Movie {
+  if (!m) return movies[0];
+  const known = movies.find(x => x.title.toLowerCase() === m.title.toLowerCase());
+  if (known) return known;
+  return {
+    ...movies[0],
+    id: `x-${m.id}`,
+    title: m.title,
+    image: m.image || movies[0].image,
+    video: m.trailer || '',
+    description: m.description || '',
+    duration: m.duration || '',
+    genre: m.genre || '',
+  };
+}
 
 function getYouTubeId(url: string) {
   const m = url.match(/(?:youtu\.be\/|v=|embed\/)([^#&?]{11})/);
@@ -539,7 +558,7 @@ function BookingModal({ isOpen, onClose, onConfirm, selectedSeats, movie, showti
 // MAIN COMPONENT
 // ========================================
 export default function Theater3D({
-  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId, onExit,
+  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId, onExit, movie,
 }: Theater3DProps) {
   const viewport = useViewport();
   const { compact, portrait } = viewport;
@@ -550,7 +569,7 @@ export default function Theater3D({
   const [motionLook, setMotionLook] = useState(false);
   const [isAnimating, setIsAnimating] = useState(false);
   const [viewingSeatId, setViewingSeatId] = useState<string | null>(null);
-  const [selectedMovie, setSelectedMovie] = useState<Movie>(movies[0]);
+  const [selectedMovie, setSelectedMovie] = useState<Movie>(() => resolveMovie(movie));
   const [selectedShowtime, setSelectedShowtime] = useState<Showtime>(showtimes[3]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -857,7 +876,7 @@ export default function Theater3D({
               </button>
               {showMoviePanel && (
                 <div className="space-y-3">
-                  <div className="flex gap-2 overflow-x-auto pb-2">
+                  {!movie && <div className="flex gap-2 overflow-x-auto pb-2">
                     {movies.map(movie => (
                       <button key={movie.id}
                         onClick={() => changeShow(movie, selectedShowtime)}
@@ -867,7 +886,7 @@ export default function Theater3D({
                         <span className="whitespace-nowrap">{movie.title}</span>
                       </button>
                     ))}
-                  </div>
+                  </div>}
                   <div className="flex gap-2 flex-wrap">
                     {showtimes.map(st => (
                       <button key={st.id}
@@ -956,12 +975,12 @@ export default function Theater3D({
           </div>
           {menuOpen && (
             <div className="mt-2 max-h-[50dvh] space-y-3 overflow-y-auto rounded-xl border border-white/15 bg-slate-950/95 p-3">
-              <div className="flex flex-wrap gap-2">
-                {movies.map(movie => (
-                  <button key={movie.id} onClick={() => changeShow(movie, selectedShowtime)}
-                    className={`${CHIP} ${selectedMovie.id === movie.id ? 'border-blue-400/60 bg-blue-600/40 text-white' : CHIP_OFF}`}>{movie.title}</button>
+              {!movie && <div className="flex flex-wrap gap-2">
+                {movies.map(m => (
+                  <button key={m.id} onClick={() => changeShow(m, selectedShowtime)}
+                    className={`${CHIP} ${selectedMovie.id === m.id ? 'border-blue-400/60 bg-blue-600/40 text-white' : CHIP_OFF}`}>{m.title}</button>
                 ))}
-              </div>
+              </div>}
               <div className="flex flex-wrap gap-2">
                 {showtimes.map(st => (
                   <button key={st.id} onClick={() => { changeShow(selectedMovie, st); setMenuOpen(false); }}

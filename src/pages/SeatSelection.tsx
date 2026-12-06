@@ -119,6 +119,7 @@ const SeatSelection = () => {
               seats={seats.map(convertToTheater3DSeat)}
               onSeatClick={seat => toggleSeat(seat.id)}
               onCheckout={handleProceed}
+              movie={state.selectedMovie}
               initialSeatId={viewSeatId}
               onExit={() => setView3D(false)}
               maxSeats={MAX_SEATS}
