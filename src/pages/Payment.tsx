@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Navigate } from "react-router-dom";
 import { useBooking } from "@/contexts/BookingContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import { ArrowLeft, CreditCard, Smartphone, Building, IndianRupee, Shield, Clock
 import { useToast } from "@/hooks/use-toast";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/integrations/supabase/client";
+import { claimSeats, releaseSeats, showKey, SeatTakenError } from "@/services/seatInventory";
 
 const Payment = () => {
   const navigate = useNavigate();
@@ -31,8 +32,7 @@ const Payment = () => {
   }, []);
 
   if (!state.selectedMovie || !state.selectedTheater || !state.selectedShowtime || state.selectedSeats.length === 0) {
-    navigate('/');
-    return null;
+    return <Navigate to="/" replace />;
   }
 
   const totalAmount = state.selectedSeats.reduce((total, seat) => total + seat.price, 0);
@@ -61,27 +61,38 @@ const Payment = () => {
       return;
     }
 
+    if (isProcessing) return;
     setIsProcessing(true);
-    
-    // Simulate payment processing
-    setTimeout(async () => {
+
+    const movie = state.selectedMovie!;
+    const theater = state.selectedTheater!;
+    const show = state.selectedShowtime!;
+    const seatIds = state.selectedSeats.map(seat => seat.id);
+    const key = showKey(movie.id, theater.id, show.time);
+    let claimed = false;
+
+    try {
+      // Demo payment: no money moves. Replace with a real gateway (Razorpay etc.) in production.
+      await new Promise(resolve => setTimeout(resolve, 1500));
+
       const booking = {
         id: Date.now().toString(),
-        movieTitle: state.selectedMovie!.title,
-        theaterName: state.selectedTheater!.name,
-        showtime: state.selectedShowtime!.time,
+        movieTitle: movie.title,
+        theaterName: theater.name,
+        showtime: show.time,
         seats: state.selectedSeats.map(seat => `${seat.row}${seat.number}`),
         totalAmount: finalAmount,
         bookingDate: new Date().toLocaleDateString(),
         status: 'confirmed' as const,
-        userEmail: userEmail,
-        userName: userName
+        userEmail,
+        userName,
       };
 
-      // Save to database if logged in
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
-        await supabase.from("bookings").insert({
+        // Sell the seats first; if anyone else got there first this throws SeatTakenError.
+        claimed = (await claimSeats(key, seatIds)) === "claimed";
+        const { error } = await supabase.from("bookings").insert({
           user_id: session.user.id,
           movie_title: booking.movieTitle,
           theater_name: booking.theaterName,
@@ -93,17 +104,23 @@ const Payment = () => {
           user_email: booking.userEmail,
           user_name: booking.userName,
         });
+        if (error) throw error;
       }
 
       dispatch({ type: 'CONFIRM_BOOKING', payload: booking });
-      setIsProcessing(false);
       navigate('/confirmation');
-      
-      toast({
-        title: "Booking Confirmed!",
-        description: "Your tickets have been booked successfully.",
-      });
-    }, 3000);
+      toast({ title: "Booking Confirmed!", description: "Your tickets have been booked successfully." });
+    } catch (err) {
+      if (claimed) await releaseSeats(key, seatIds);
+      if (err instanceof SeatTakenError) {
+        toast({ title: "Seats no longer available", description: err.message + " Please pick other seats.", variant: "destructive" });
+        navigate(-1);
+      } else {
+        toast({ title: "Booking failed", description: "We could not save your booking. You have not been charged. Please try again.", variant: "destructive" });
+      }
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   return (

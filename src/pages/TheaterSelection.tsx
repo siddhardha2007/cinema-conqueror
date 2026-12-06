@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Navigate } from "react-router-dom";
 import { useBooking } from "@/contexts/BookingContext";
 import { theaters } from "@/data/mockData";
 import { Button } from "@/components/ui/button";
@@ -19,11 +19,6 @@ const TheaterSelection = () => {
   const [locationError, setLocationError] = useState<string>("");
   const [showtimeLoading, setShowtimeLoading] = useState(false);
   const [realTimeData, setRealTimeData] = useState<boolean>(false);
-
-  if (!state.selectedMovie) {
-    navigate('/');
-    return null;
-  }
 
   const getCurrentLocation = () => {
     setLoading(true);
@@ -115,7 +110,10 @@ const TheaterSelection = () => {
   // Auto-fetch location on component mount
   useEffect(() => {
     getCurrentLocation();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  if (!state.selectedMovie) return <Navigate to="/" replace />;
 
   const displayTheaters = nearbyTheaters.length > 0 ? nearbyTheaters : theaters.map(t => ({
     ...t,

@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Navigate } from "react-router-dom";
 import { useBooking } from "@/contexts/BookingContext";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,11 +21,6 @@ const BookingConfirmation = () => {
   const [showSocialShare, setShowSocialShare] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
   const [emailSending, setEmailSending] = useState(false);
-
-  if (!state.selectedMovie || state.bookings.length === 0) {
-    navigate('/');
-    return null;
-  }
 
   const latestBooking = state.bookings[state.bookings.length - 1];
 
@@ -73,6 +68,7 @@ const BookingConfirmation = () => {
 
   // Send confirmation email on mount - runs once per booking
   useEffect(() => {
+    if (!latestBooking) return;
     const sendConfirmationEmail = async () => {
       console.log('🎬 Attempting to send confirmation email for booking:', latestBooking.id);
       
@@ -121,7 +117,9 @@ const BookingConfirmation = () => {
     if (!emailSent && !emailSending) {
       sendConfirmationEmail();
     }
-  }, []); // Empty deps - only run once on mount
+  // once per mount; the booking does not change while this page is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (qrCanvasRef.current && latestBooking) {
@@ -144,6 +142,11 @@ const BookingConfirmation = () => {
       });
     }
   }, [latestBooking]);
+
+  // Nothing to show (page opened directly or after a refresh): go home. Kept after all hooks.
+  if (!state.selectedMovie || !latestBooking) {
+    return <Navigate to="/" replace />;
+  }
 
   const getShowDateTime = () => {
     const [datePart, timePart] = [latestBooking.bookingDate, latestBooking.showtime];
@@ -233,7 +236,7 @@ const BookingConfirmation = () => {
     navigate('/');
   };
 
-  const countdownRenderer = ({ days, hours, minutes, seconds, completed }: any) => {
+  const countdownRenderer = ({ days, hours, minutes, seconds, completed }: { days: number; hours: number; minutes: number; seconds: number; completed: boolean }) => {
     if (completed) {
       return <span className="text-green-500 font-semibold">Show Time! 🎬</span>;
     } else {

@@ -1,73 +1,34 @@
-# Welcome to your Lovable project
+# Cinema Conqueror
 
-## Project info
+Book movie tickets and **see the screen from your seat in 3D** before you pay. Indian-style hall (Recliner / First Class / Second Class, cross aisles), works on phones in portrait and landscape.
 
-**URL**: https://lovable.dev/projects/60dc1477-83b4-4af4-bd84-661589665b33
+Live: https://cinema-conqueror.vercel.app
 
-## How can I edit this code?
+## Stack
+Vite · React 18 · TypeScript · Tailwind + shadcn/ui · react-three-fiber · Supabase (auth, Postgres, edge functions)
 
-There are several ways of editing your application.
-
-**Use Lovable**
-
-Simply visit the [Lovable Project](https://lovable.dev/projects/60dc1477-83b4-4af4-bd84-661589665b33) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
-
+## Run it
 ```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
-npm run dev
+npm install
+cp .env.example .env     # fill in your Supabase URL and anon key
+npm run dev              # http://localhost:8080
+npm run lint && npx tsc -p tsconfig.app.json --noEmit && npm run build
 ```
 
-**Edit a file directly in GitHub**
+## Database setup (required for real seat locking)
+Apply everything in `supabase/migrations/` (Supabase SQL editor or `supabase db push`).
+`20261206000000_seat_inventory.sql` adds the `show_seats` table and three functions:
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+| Function | Purpose |
+|---|---|
+| `get_taken_seats(show_key)` | seat ids already sold for a show |
+| `claim_seats(show_key, seat_ids)` | sells seats to the signed-in user, **all or nothing** (primary key `(show_key, seat_id)` makes double-selling impossible) |
+| `release_seats(show_key, seat_ids)` | gives your own seats back if saving the booking failed |
 
-**Use GitHub Codespaces**
+Without the migration the app still works (demo seats only, no locking). Guests (not signed in) can book but their seats are not locked.
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
-
-## What technologies are used for this project?
-
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-## How can I deploy this project?
-
-Simply open [Lovable](https://lovable.dev/projects/60dc1477-83b4-4af4-bd84-661589665b33) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/tips-tricks/custom-domain#step-by-step-guide)
+## Notes
+- Payment is a **demo**: no money moves. Plug in a gateway such as Razorpay before real use.
+- Sold seats in the demo hall are generated from a seed per show, so a show looks the same every visit.
+- 3D code is lazy-loaded (separate `three` chunk), so the booking pages stay light on phones.
+- Architecture write-up: see the system-design document for scaling this to a BookMyShow-sized platform (Redis holds, queues, waiting room).
