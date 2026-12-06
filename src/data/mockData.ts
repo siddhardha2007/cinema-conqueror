@@ -167,9 +167,26 @@ export const theaters: Theater[] = [
   }
 ];
 
-/** The whole hall from `hallLayout`. `availableSeats` seats are free; the rest are sold,
- *  more often towards the back and the centre, as in a real house. */
-export const generateSeats = (availableSeats: number = 150, basePrice: number = BASE_PRICE): Seat[] => {
+/** Small seeded random generator, so a show always has the same sold seats. */
+const seeded = (seed: string) => {
+  let h = 1779033703 ^ seed.length;
+  for (let i = 0; i < seed.length; i++) {
+    h = Math.imul(h ^ seed.charCodeAt(i), 3432918353);
+    h = (h << 13) | (h >>> 19);
+  }
+  let a = h >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+/** The whole hall from `hallLayout`. `availableSeats` seats are free; the rest are sold, more often
+ *  towards the back and the centre, as in a real house. The same `seed` (the show) gives the same hall. */
+export const generateSeats = (availableSeats: number = 150, basePrice: number = BASE_PRICE, seed = 'demo'): Seat[] => {
+  const random = seeded(seed);
   const seats = HALL_ROWS.flatMap(({ row, seatClass, from, to }) =>
     Array.from({ length: to - from + 1 }, (_, k): Seat => ({
       id: `${row}${k + 1}`,
@@ -185,7 +202,7 @@ export const generateSeats = (availableSeats: number = 150, basePrice: number = 
   const demand = seats.map((seat, index) => {
     const backness = 1 - HALL_ROWS.findIndex(h => h.row === seat.row) / (HALL_ROWS.length - 1);
     const centrality = 1 - Math.abs(seat.column! - (GRID.columns + 1) / 2) / (GRID.columns / 2);
-    return { index, key: Math.pow(Math.random(), 1 / ((0.25 + backness) * (0.35 + centrality))) };
+    return { index, key: Math.pow(random(), 1 / ((0.25 + backness) * (0.35 + centrality))) };
   }).sort((a, b) => b.key - a.key);
 
   demand.slice(0, Math.max(0, seats.length - availableSeats))

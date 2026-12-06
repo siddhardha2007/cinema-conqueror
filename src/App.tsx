@@ -2,20 +2,27 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { BookingProvider } from "@/contexts/BookingContext";
 import Index from "./pages/Index";
-import MovieDetail from "./pages/MovieDetail";
-import TheaterSelection from "./pages/TheaterSelection";
-import SeatSelection from "./pages/SeatSelection";
-import Payment from "./pages/Payment";
-import BookingConfirmation from "./pages/BookingConfirmation";
-import Profile from "./pages/Profile";
-import ResetPassword from "./pages/ResetPassword";
-import BookingHistory from "./pages/BookingHistory";
+const MovieDetail = lazy(() => import("./pages/MovieDetail"));
+const TheaterSelection = lazy(() => import("./pages/TheaterSelection"));
+const SeatSelection = lazy(() => import("./pages/SeatSelection"));
+const Payment = lazy(() => import("./pages/Payment"));
+const BookingConfirmation = lazy(() => import("./pages/BookingConfirmation"));
+const Profile = lazy(() => import("./pages/Profile"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
+const BookingHistory = lazy(() => import("./pages/BookingHistory"));
 import NotFound from "./pages/NotFound";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { staleTime: 60_000, retry: 1, refetchOnWindowFocus: false } },
+});
+
+const PageLoader = () => (
+  <div className="min-h-screen flex items-center justify-center bg-background text-muted-foreground">Loading…</div>
+);
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
@@ -24,6 +31,7 @@ const App = () => (
         <Toaster />
         <Sonner />
         <BrowserRouter>
+          <Suspense fallback={<PageLoader />}>
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/movie/:id" element={<MovieDetail />} />
@@ -37,6 +45,7 @@ const App = () => (
             {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
         </BrowserRouter>
       </BookingProvider>
     </TooltipProvider>

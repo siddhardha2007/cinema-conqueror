@@ -114,14 +114,15 @@ const bookingReducer = (state: BookingState, action: BookingAction): BookingStat
         selectedSeats: state.selectedShowtime?.id === action.payload.id ? state.selectedSeats : [],
         bookingStep: 'seats'
       };
-    case 'TOGGLE_SEAT':
-      const seatExists = state.selectedSeats.find(s => s.id === action.payload.id);
+    case 'TOGGLE_SEAT': {
+      const seatExists = state.selectedSeats.some(s => s.id === action.payload.id);
       return {
         ...state,
         selectedSeats: seatExists
           ? state.selectedSeats.filter(s => s.id !== action.payload.id)
           : [...state.selectedSeats, action.payload]
       };
+    }
     case 'SET_BOOKING_STEP':
       return { ...state, bookingStep: action.payload };
     case 'CONFIRM_BOOKING':

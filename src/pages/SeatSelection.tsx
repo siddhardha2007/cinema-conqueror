@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { useNavigate } from "react-router-dom";
 import { useBooking } from "@/contexts/BookingContext";
 import { generateSeats } from "@/data/mockData";
@@ -6,8 +6,11 @@ import { Button } from "@/components/ui/button";
 import { ArrowLeft, Grid3X3, Box, Eye } from "lucide-react";
 import { SeatMap2D } from "@/components/SeatMap2D";
 import { toast } from "sonner";
+import { fetchTakenSeats, showKey } from "@/services/seatInventory";
 import type { Seat } from "@/contexts/BookingContext";
-import Theater3D, { Seat as Theater3DSeat } from "@/components/Theater3D";
+import type { Seat as Theater3DSeat } from "@/components/Theater3D";
+
+const Theater3D = lazy(() => import("@/components/Theater3D"));
 
 // Helper to convert BookingContext Seat to Theater3D Seat format
 const convertToTheater3DSeat = (seat: Seat): Theater3DSeat => ({
@@ -33,9 +36,23 @@ const SeatSelection = () => {
 
   useEffect(() => {
     const show = state.selectedShowtime;
+    const key = show && state.selectedMovie && state.selectedTheater
+      ? showKey(state.selectedMovie.id, state.selectedTheater.id, show.time)
+      : 'demo';
     const picked = new Set(state.selectedSeats.map(s => s.id));
-    setSeats(generateSeats(show?.availableSeats ?? 150, show?.price).map(s =>
+    setSeats(generateSeats(show?.availableSeats ?? 150, show?.price, key).map(s =>
       picked.has(s.id) ? { ...s, isBooked: false, isSelected: true } : s));
+
+    // Seats really sold to other people (see supabase/migrations) take priority over the demo data.
+    let cancelled = false;
+    fetchTakenSeats(key).then(taken => {
+      if (cancelled || taken.length === 0) return;
+      const sold = new Set(taken);
+      setSeats(current => current.map(s => sold.has(s.id) ? { ...s, isBooked: true, isSelected: false } : s));
+      state.selectedSeats.filter(s => sold.has(s.id)).forEach(s => dispatch({ type: 'TOGGLE_SEAT', payload: s }));
+      if (state.selectedSeats.some(s => sold.has(s.id))) toast.error('Some of your seats were just booked by someone else');
+    });
+    return () => { cancelled = true; };
     // the plan is rebuilt only when the show changes, not on every seat click
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.selectedShowtime]);
@@ -97,14 +114,16 @@ const SeatSelection = () => {
 
       <div className="container mx-auto px-3 py-6 pb-32">
         {view3D ? (
-          <Theater3D
-            seats={seats.map(convertToTheater3DSeat)}
-            onSeatClick={seat => toggleSeat(seat.id)}
-            onCheckout={handleProceed}
-            initialSeatId={viewSeatId}
-            onExit={() => setView3D(false)}
-            maxSeats={MAX_SEATS}
-          />
+          <Suspense fallback={<div className="h-[60vh] flex items-center justify-center text-muted-foreground">Loading 3D hall…</div>}>
+            <Theater3D
+              seats={seats.map(convertToTheater3DSeat)}
+              onSeatClick={seat => toggleSeat(seat.id)}
+              onCheckout={handleProceed}
+              initialSeatId={viewSeatId}
+              onExit={() => setView3D(false)}
+              maxSeats={MAX_SEATS}
+            />
+          </Suspense>
         ) : (
           <SeatMap2D seats={seats} onToggle={seat => toggleSeat(seat.id)} />
         )}

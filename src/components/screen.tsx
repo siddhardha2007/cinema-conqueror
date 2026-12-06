@@ -66,7 +66,7 @@ function SeatGroup() {
   );
 }
 
-function Seat({ x, z, row, num }: any) {
+function Seat({ x, z, row, num }: { x: number; z: number; row: number; num: number | string }) {
   const [hovered, setHover] = useState(false);
   const [selected, setSelected] = useState(false);
 
