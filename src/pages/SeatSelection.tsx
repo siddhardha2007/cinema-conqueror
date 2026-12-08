@@ -145,6 +145,7 @@ const SeatSelection = () => {
               onSeatClick={seat => toggleSeat(seat.id)}
               onCheckout={handleProceed}
               movie={state.selectedMovie}
+              screenSize={state.selectedTheater?.screenSize}
               initialSeatId={viewSeatId}
               onExit={() => setView3D(false)}
               maxSeats={MAX_SEATS}

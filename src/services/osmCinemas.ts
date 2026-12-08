@@ -1,5 +1,6 @@
 import type { Theater, Showtime } from "./theaterService";
 import { seeded } from "@/lib/seeded";
+import { inferScreenSize } from "@/data/screenSize";
 
 /**
  * Real cinemas near a point, from OpenStreetMap (Overpass API). Free, no API key.
@@ -72,7 +73,7 @@ export function demoShowtimes(theaterId: string, movieId: string): Showtime[] {
 export async function fetchRealCinemas(lat: number, lng: number, movieId?: string): Promise<Theater[]> {
   let elements: OsmElement[] = [];
   for (const radius of [10000, 25000, 50000]) {
-    elements = (await query(lat, lng, radius)).filter(e => e.tags?.name);
+    elements = (await query(lat, lng, radius)).filter(e => e.tags?.name || e.tags?.brand || e.tags?.operator);
     if (elements.length >= 3) break;
   }
 
@@ -89,13 +90,14 @@ export async function fetchRealCinemas(lat: number, lng: number, movieId?: strin
       if (t.parking === "yes" || t["parking:fee"]) amenities.push("Parking");
       const theater: Theater & { _km: number } = {
         id,
-        name: t.name,
+        name: t.name || t.brand || t.operator,
         location: address(t) || `${clat.toFixed(3)}, ${clng.toFixed(3)}`,
         distance: `${km(lat, lng, clat, clng).toFixed(1)} km`,
         rating: 0, // OpenStreetMap has no ratings; the UI hides the badge
         amenities,
         showtimes: movieId ? demoShowtimes(id, movieId) : [],
         coordinates: { lat: clat, lng: clng },
+        screenSize: inferScreenSize(t.name || t.brand || t.operator || "", parseInt(t.screen, 10) || undefined),
         phone: t.phone || t["contact:phone"],
         website: t.website || t["contact:website"],
         _km: km(lat, lng, clat, clng),

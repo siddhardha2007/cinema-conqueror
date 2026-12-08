@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import { TheaterInterior } from './theater/TheaterInterior';
 import { Seats, type SeatItem } from './theater/Seats';
-import { SCREEN, SCREEN_CENTER_Y, columnX, eyeOf, rowFloor, rowZ, viewMetrics } from './theater/geometry';
+import { SCREEN_SIZES, type ScreenSize } from '@/data/screenSize';
+import { SCREEN, SCREEN_CENTER_Y, setScreen, columnX, eyeOf, rowFloor, rowZ, viewMetrics } from './theater/geometry';
 import { fitHall, requestMotionAccess, useMotionLook, useViewport } from './theater/mobile';
 import { GRID } from '../data/hallLayout';
 
@@ -49,6 +50,8 @@ interface Theater3DProps {
   onCheckout?: () => void;
   /** The movie the user booked. Its own trailer plays on the screen. */
   movie?: { id: string; title: string; image?: string; trailer?: string; description?: string; duration?: string; genre?: string } | null;
+  /** Size class of this cinema's screen; sets the screen and the sightline maths. */
+  screenSize?: ScreenSize;
   /** Optional: start seated in this seat. */
   initialSeatId?: string | null;
   /** Optional: on phones the theatre fills the screen; this leaves it. */
@@ -558,8 +561,10 @@ function BookingModal({ isOpen, onClose, onConfirm, selectedSeats, movie, showti
 // MAIN COMPONENT
 // ========================================
 export default function Theater3D({
-  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId, onExit, movie,
+  seats, onSeatClick, onConfirmBooking, onShowChange, maxSeats = 8, serviceFee = DEFAULT_SERVICE_FEE, onCheckout, initialSeatId, onExit, movie, screenSize = 'standard',
 }: Theater3DProps) {
+  // Size the screen before anything below is drawn (the hall remounts for every visit).
+  useMemo(() => { const s = SCREEN_SIZES[screenSize]; setScreen(s.width, s.aspect); }, [screenSize]);
   const viewport = useViewport();
   const { compact, portrait } = viewport;
   const viewportRef = useRef(viewport);

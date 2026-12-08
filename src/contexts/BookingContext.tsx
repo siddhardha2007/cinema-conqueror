@@ -1,3 +1,4 @@
+import type { ScreenSize } from '@/data/screenSize';
 import React, { createContext, useContext, useReducer, ReactNode } from 'react';
 
 export interface Movie {
@@ -22,6 +23,9 @@ export interface Theater {
   distance: string;
   amenities: string[];
   showtimes: Showtime[];
+  /** Estimated screen size class (see data/screenSize). */
+  screenSize?: ScreenSize;
+  coordinates?: { lat: number; lng: number };
 }
 
 export interface Showtime {

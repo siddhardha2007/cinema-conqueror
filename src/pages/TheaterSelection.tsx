@@ -1,13 +1,14 @@
 import { useNavigate, Navigate } from "react-router-dom";
 import { useBooking } from "@/contexts/BookingContext";
-import { theaters } from "@/data/mockData";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ArrowLeft, MapPin, Star, Clock, Car, Coffee, Volume2, Armchair, Loader2, Navigation, Phone, Globe, RefreshCw, Zap } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useState, useEffect } from "react";
 import { theaterService, Theater } from "@/services/theaterService";
-import { movieShowtimeService } from "@/services/movieShowtimeService";
+import { searchPlace } from "@/services/geocode";
+import { Input } from "@/components/ui/input";
+import { SCREEN_SIZES } from "@/data/screenSize";
 
 const TheaterSelection = () => {
   const navigate = useNavigate();
@@ -17,108 +18,92 @@ const TheaterSelection = () => {
   const [nearbyTheaters, setNearbyTheaters] = useState<Theater[]>([]);
   const [loading, setLoading] = useState(false);
   const [locationError, setLocationError] = useState<string>("");
-  const [showtimeLoading, setShowtimeLoading] = useState(false);
-  const [realTimeData, setRealTimeData] = useState<boolean>(false);
+  const [query, setQuery] = useState("");
+  const [placeLabel, setPlaceLabel] = useState("");
 
-  const getCurrentLocation = () => {
+  const SAVED_KEY = "cc:lastLocation";
+  const readSaved = (): { lat: number; lng: number; name?: string } | null => {
+    try { return JSON.parse(localStorage.getItem(SAVED_KEY) || "null"); } catch { return null; }
+  };
+  const save = (p: { lat: number; lng: number; name?: string }) => {
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(p)); } catch { /* private mode: fine */ }
+  };
+
+  /** Real cinemas around a point (OpenStreetMap), with demo showtimes for the selected movie. */
+  const loadTheaters = async (lat: number, lng: number, placeName?: string) => {
+    setLocation({ lat, lng });
+    setPlaceLabel(placeName ?? "");
+    save({ lat, lng, name: placeName });
     setLoading(true);
     setLocationError("");
-    
-    if (!navigator.geolocation) {
-      setLocationError("Geolocation is not supported by this browser");
+    try {
+      const found = await theaterService.findNearbyTheaters(lat, lng, state.selectedMovie!.id);
+      setNearbyTheaters(found);
+      if (found.length === 0) setLocationError("No cinemas found near here. Try searching a bigger town nearby.");
+    } catch (error) {
+      console.error('Error finding theaters:', error);
+      setNearbyTheaters([]);
+      setLocationError("Could not load cinemas right now. Check your connection and try again.");
+    } finally {
       setLoading(false);
+    }
+  };
+
+  const getCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      setLocationError("This browser cannot share your location. Search your area below instead.");
       return;
     }
+    setLoading(true);
+    setLocationError("");
+    const ok = (position: GeolocationPosition) => loadTheaters(position.coords.latitude, position.coords.longitude, "your location");
+    const fail = (error: GeolocationPositionError) => {
+      // Denied or unavailable: use the last place we knew, otherwise ask for a place name.
+      const saved = readSaved();
+      if (saved) {
+        loadTheaters(saved.lat, saved.lng, saved.name);
+      } else {
+        setLoading(false);
+        setLocationError(error.code === error.PERMISSION_DENIED
+          ? "Location is blocked. Allow it in the browser, or search your area below."
+          : "Could not get your location. Search your area below.");
+      }
+    };
+    // Precise first (GPS); if that is slow, a rough fix (wifi / mobile network) is good enough for cinemas.
+    navigator.geolocation.getCurrentPosition(ok, (err) => {
+      if (err.code === err.PERMISSION_DENIED) return fail(err);
+      navigator.geolocation.getCurrentPosition(ok, fail, { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
+    }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 });
+  };
 
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const { latitude, longitude } = position.coords;
-        setLocation({ lat: latitude, lng: longitude });
-        console.log('🎯 Location found:', latitude, longitude);
-        
-        try {
-          // Enhanced theater discovery with movie-specific showtimes
-          const foundTheaters = await theaterService.findNearbyTheaters(
-            latitude, 
-            longitude, 
-            state.selectedMovie.id
-          );
-          setNearbyTheaters(foundTheaters);
-          setRealTimeData(foundTheaters.length > 0);
-          
-          // Try to get real-time showtime data
-          const showtimeData = await movieShowtimeService.getShowtimes(
-            state.selectedMovie.id,
-            latitude,
-            longitude
-          );
-          
-          if (showtimeData) {
-            console.log('✨ Got real-time showtime data');
-            // Update theaters with real showtime data
-            const enhancedTheaters = foundTheaters.map(theater => {
-              const realTheater = showtimeData.theaters.find(st => 
-                st.name.toLowerCase().includes(theater.name.toLowerCase().split(' ')[0])
-              );
-              if (realTheater) {
-                // Map showtime format to match Theater interface
-                const mappedShowtimes = realTheater.showtimes.map((st, index) => ({
-                  id: `${theater.id}-showtime-${index}`,
-                  time: st.time,
-                  type: st.type,
-                  price: st.price,
-                  availableSeats: st.availableSeats,
-                  movieId: state.selectedMovie.id,
-                  bookingUrl: st.bookingUrl
-                }));
-                return { ...theater, showtimes: mappedShowtimes };
-              }
-              return theater;
-            });
-            setNearbyTheaters(enhancedTheaters);
-          }
-          
-          toast({
-            title: "📍 Location Found!",
-            description: `Found ${foundTheaters.length} theaters near you`,
-          });
-        } catch (error) {
-          console.error('❌ Error finding theaters:', error);
-          toast({
-            title: "Using Default Theaters",
-            description: "Couldn't fetch nearby theaters, showing defaults",
-            variant: "destructive"
-          });
-        }
-        
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (query.trim().length < 2) return;
+    setLoading(true);
+    setLocationError("");
+    try {
+      const place = await searchPlace(query);
+      if (!place) {
         setLoading(false);
-      },
-      (error) => {
-        console.error('Geolocation error:', error);
-        setLocationError(`Error getting location: ${error.message}`);
-        setLoading(false);
-        toast({
-          title: "Location Error",
-          description: "Using default theaters. Please allow location access for nearby theaters.",
-          variant: "destructive"
-        });
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 }
-    );
+        setLocationError(`Could not find "${query}". Try a city or area name.`);
+        return;
+      }
+      await loadTheaters(place.lat, place.lng, place.name.split(",").slice(0, 2).join(","));
+    } catch {
+      setLoading(false);
+      setLocationError("Place search is not available right now. Try again in a moment.");
+    }
   };
 
   // Auto-fetch location on component mount
   useEffect(() => {
-    getCurrentLocation();
+    if (state.selectedMovie) getCurrentLocation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!state.selectedMovie) return <Navigate to="/" replace />;
 
-  const displayTheaters = nearbyTheaters.length > 0 ? nearbyTheaters : theaters.map(t => ({
-    ...t,
-    rating: 4.2 // Ensure consistent rating type
-  } as Theater));
+  const displayTheaters = nearbyTheaters;
 
   const handleShowtimeSelect = (theater: any, showtime: any) => {
     dispatch({ type: 'SELECT_THEATER', payload: theater });
@@ -186,11 +171,21 @@ const TheaterSelection = () => {
             </div>
           )}
           
-          {location && (
+          <form onSubmit={handleSearch} className="flex gap-2 mb-4">
+            <Input
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Search a city or area, e.g. MVP Colony, Visakhapatnam"
+              aria-label="Search a city or area"
+            />
+            <Button type="submit" variant="secondary" disabled={loading || query.trim().length < 2}>Search</Button>
+          </form>
+
+          {location && !loading && nearbyTheaters.length > 0 && (
             <div className="bg-primary/10 border border-primary/20 rounded-lg p-4 mb-4">
               <p className="text-primary text-sm flex items-center gap-2">
                 <MapPin className="h-4 w-4" />
-                Location found! Showing theaters within 10km radius
+                {nearbyTheaters.length} cinemas near {placeLabel || "this place"} (from OpenStreetMap). Showtimes and prices are demo values; screen sizes are estimates.
               </p>
             </div>
           )}
@@ -204,6 +199,13 @@ const TheaterSelection = () => {
             </div>
           )}
           
+          {!loading && displayTheaters.length === 0 && (
+            <div className="text-center py-12 text-muted-foreground">
+              <MapPin className="h-8 w-8 mx-auto mb-3" />
+              <p>Allow location access or search your area above to see real cinemas near you.</p>
+            </div>
+          )}
+
           {!loading && displayTheaters.map((theater) => (
             <div key={theater.id} className="cinema-card p-6 animate-fade-in">
               {/* Theater Info */}
@@ -216,16 +218,32 @@ const TheaterSelection = () => {
                       {theater.location} • {theater.distance}
                     </div>
                   </div>
+                  <div className="flex flex-col items-end gap-2">
                   {theater.rating > 0 && (
                     <Badge variant="outline" className="text-cinema-gold border-cinema-gold">
                       <Star className="h-3 w-3 mr-1 fill-current" />
                       {theater.rating.toFixed(1)}
                     </Badge>
                   )}
+                  {theater.coordinates && (
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&destination=${theater.coordinates.lat},${theater.coordinates.lng}`}
+                      target="_blank" rel="noopener noreferrer"
+                      className="text-xs text-primary underline underline-offset-2"
+                    >
+                      Directions
+                    </a>
+                  )}
+                  </div>
                 </div>
 
                 {/* Amenities */}
                 <div className="flex flex-wrap gap-2">
+                  {theater.screenSize && (
+                    <Badge variant="outline" title="Estimated from the cinema's name and listing">
+                      {SCREEN_SIZES[theater.screenSize].label} (est.)
+                    </Badge>
+                  )}
                   {theater.amenities.map((amenity, index) => (
                     <Badge key={index} variant="secondary" className="flex items-center gap-1">
                       {getAmenityIcon(amenity)}
