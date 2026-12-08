@@ -1,6 +1,7 @@
 // Theater Discovery Service with MovieGlu API Integration
 import { supabase } from "@/integrations/supabase/client";
 import { fetchRealCinemas } from "./osmCinemas";
+import type { ScreenSize } from "@/data/screenSize";
 
 export interface TheaterLocation {
   lat: number;
@@ -26,6 +27,7 @@ export interface Theater {
   amenities: string[];
   showtimes: Showtime[];
   coordinates?: TheaterLocation;
+  screenSize?: ScreenSize;
   phone?: string;
   website?: string;
   images?: string[];
@@ -56,7 +58,7 @@ export class TheaterDiscoveryService {
 
       if (error) {
         console.error('❌ Error fetching cinemas from MovieGlu:', error);
-        return this.generateLocationBasedTheaters(lat, lng, movieId);
+        return [];
       }
 
       console.log('✅ Got real-time cinema data from MovieGlu');
@@ -71,7 +73,7 @@ export class TheaterDiscoveryService {
       
     } catch (error) {
       console.error('❌ Error in theater discovery:', error);
-      return this.generateLocationBasedTheaters(lat, lng, movieId);
+      return [];
     }
   }
 
@@ -154,42 +156,6 @@ export class TheaterDiscoveryService {
       minute: '2-digit', 
       hour12: true 
     });
-  }
-
-  private generateLocationBasedTheaters(lat: number, lng: number, movieId?: string): Theater[] {
-    const vizagTheaters = [
-      { name: "Mohini Cinemas Dolby Atmos", location: "Gajuwaka" },
-      { name: "Sri Venkateswara Theatres Dolby 7.1 4K A/C", location: "Vizag" },
-      { name: "INOX Vizag Chitralaya Mall", location: "Chitralaya Mall" },
-      { name: "Urvasi Theater Dolby 2K A/C", location: "Vishakhapatnam" },
-      { name: "Sangam Theatre 4K Dolby Atmos", location: "Vizag" },
-      { name: "Natraj Theater", location: "MVP Colony" },
-      { name: "STBL Cine World", location: "Madhurawada" },
-      { name: "Miraj Cinemas", location: "Bupathi Surya Central, Dondaparthy" }
-    ];
-
-    const theaters: Theater[] = [];
-    
-    vizagTheaters.forEach((theater, index) => {
-      const offsetLat = (Math.random() - 0.5) * 0.2;
-      const offsetLng = (Math.random() - 0.5) * 0.2;
-      const theaterLat = lat + offsetLat;
-      const theaterLng = lng + offsetLng;
-
-      theaters.push({
-        id: `vizag-${index}`,
-        name: theater.name,
-        location: `${theater.location}, Vizag`,
-        distance: this.calculateDistance(lat, lng, theaterLat, theaterLng),
-        rating: parseFloat((3.8 + Math.random() * 1.2).toFixed(1)),
-        amenities: this.generateAmenities(),
-        showtimes: movieId ? this.generateEnhancedShowtimes(movieId) : this.generateShowtimes(),
-        coordinates: { lat: theaterLat, lng: theaterLng },
-        reviews: Math.floor(Math.random() * 500) + 100
-      });
-    });
-
-    return theaters.slice(0, 8);
   }
 
   private generateEnhancedShowtimes(movieId: string): Showtime[] {

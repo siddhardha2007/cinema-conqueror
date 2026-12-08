@@ -3,8 +3,16 @@ import { GRID, HALL_ROWS } from '../../data/hallLayout';
 /** All hall dimensions are in metres. The screen is on the z = 0 plane; rows climb towards +z. */
 export type Vec3 = [number, number, number];
 
+/** The screen of the hall being shown. Fields change with setScreen(); SCREEN_CENTER_Y is a live binding. */
 export const SCREEN = { width: 17, height: 17 * 9 / 16, bottom: 1.3 };
-export const SCREEN_CENTER_Y = SCREEN.bottom + SCREEN.height / 2;
+export let SCREEN_CENTER_Y = SCREEN.bottom + SCREEN.height / 2;
+
+/** Resize the screen (metres wide, width/height ratio). Call before the hall is drawn. */
+export function setScreen(width: number, aspect: number) {
+  SCREEN.width = width;
+  SCREEN.height = width / aspect;
+  SCREEN_CENTER_Y = SCREEN.bottom + SCREEN.height / 2;
+}
 
 export const HALL = { halfWidth: 11, ceiling: 13.5, backZ: 30, frontZ: -0.6 };
 export const ROW = { firstZ: 10.5, depth: 1.15, rise: 0.4, walkway: 0.9, walkwayRise: 0.35 };
