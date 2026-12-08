@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { useNavigate } from "react-router-dom";
 import { useBooking } from "@/contexts/BookingContext";
 import { generateSeats } from "@/data/mockData";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ArrowLeft, Grid3X3, Box, Eye } from "lucide-react";
 import { SeatMap2D } from "@/components/SeatMap2D";
 import { toast } from "sonner";
-import { fetchTakenSeats, showKey } from "@/services/seatInventory";
+import { fetchTakenSeats, holdSeats, showKey, SeatTakenError } from "@/services/seatInventory";
 import type { Seat } from "@/contexts/BookingContext";
 import type { Seat as Theater3DSeat } from "@/components/Theater3D";
 
@@ -34,25 +34,33 @@ const SeatSelection = () => {
   const [view3D, setView3D] = useState(false);
   const [viewSeatId, setViewSeatId] = useState<string | null>(null);
 
+  const show = state.selectedShowtime;
+  const key = show && state.selectedMovie && state.selectedTheater
+    ? showKey(state.selectedMovie.id, state.selectedTheater.id, show.time)
+    : 'demo';
+
+  // Seats really sold or held by other people (see supabase/migrations) take priority over the demo data.
+  const refreshTaken = useCallback(async () => {
+    const taken = new Set(await fetchTakenSeats(key));
+    if (taken.size === 0) return;
+    setSeats(current => current.map(s => taken.has(s.id) ? { ...s, isBooked: true, isSelected: false } : s));
+    const lost = state.selectedSeats.filter(s => taken.has(s.id));
+    if (lost.length > 0) {
+      lost.forEach(s => dispatch({ type: 'TOGGLE_SEAT', payload: s }));
+      toast.error(`Seat ${lost.map(s => s.id).join(', ')} was just taken by someone else`);
+    }
+  }, [key, state.selectedSeats, dispatch]);
+  const refreshRef = useRef(refreshTaken);
+  refreshRef.current = refreshTaken;
+
   useEffect(() => {
-    const show = state.selectedShowtime;
-    const key = show && state.selectedMovie && state.selectedTheater
-      ? showKey(state.selectedMovie.id, state.selectedTheater.id, show.time)
-      : 'demo';
     const picked = new Set(state.selectedSeats.map(s => s.id));
     setSeats(generateSeats(show?.availableSeats ?? 150, show?.price, key).map(s =>
       picked.has(s.id) ? { ...s, isBooked: false, isSelected: true } : s));
-
-    // Seats really sold to other people (see supabase/migrations) take priority over the demo data.
-    let cancelled = false;
-    fetchTakenSeats(key).then(taken => {
-      if (cancelled || taken.length === 0) return;
-      const sold = new Set(taken);
-      setSeats(current => current.map(s => sold.has(s.id) ? { ...s, isBooked: true, isSelected: false } : s));
-      state.selectedSeats.filter(s => sold.has(s.id)).forEach(s => dispatch({ type: 'TOGGLE_SEAT', payload: s }));
-      if (state.selectedSeats.some(s => sold.has(s.id))) toast.error('Some of your seats were just booked by someone else');
-    });
-    return () => { cancelled = true; };
+    refreshRef.current();
+    // "Live" seat map: look again every few seconds while the page is open and visible.
+    const timer = window.setInterval(() => { if (!document.hidden) refreshRef.current(); }, 5000);
+    return () => window.clearInterval(timer);
     // the plan is rebuilt only when the show changes, not on every seat click
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.selectedShowtime]);
@@ -73,9 +81,26 @@ const SeatSelection = () => {
   const selectedSeatCount = state.selectedSeats.length;
   const lastSelected = state.selectedSeats[selectedSeatCount - 1];
 
-  const handleProceed = () => {
-    if (selectedSeatCount === 0) return;
-    navigate('/payment');
+  const [holding, setHolding] = useState(false);
+
+  // Reserve the seats for a few minutes so nobody else can take them while the user pays.
+  const handleProceed = async () => {
+    if (selectedSeatCount === 0 || holding) return;
+    setHolding(true);
+    try {
+      const until = await holdSeats(key, state.selectedSeats.map(s => s.id));
+      dispatch({ type: 'SET_HOLD', payload: until });
+      navigate('/payment');
+    } catch (err) {
+      if (err instanceof SeatTakenError) {
+        toast.error('Someone just took one of your seats. Please pick again.');
+        await refreshTaken();
+      } else {
+        toast.error('Could not reserve your seats. Please try again.');
+      }
+    } finally {
+      setHolding(false);
+    }
   };
 
   const showViewFrom = (id: string) => {
@@ -148,9 +173,9 @@ const SeatSelection = () => {
               size="lg"
               className="w-full cinema-gradient text-white font-semibold rounded-xl"
               onClick={handleProceed}
-              disabled={selectedSeatCount === 0}
+              disabled={selectedSeatCount === 0 || holding}
             >
-              {selectedSeatCount === 0 ? 'Select your seats' : `Pay ₹${totalAmount}`}
+              {selectedSeatCount === 0 ? 'Select your seats' : holding ? 'Reserving seats…' : `Pay ₹${totalAmount}`}
             </Button>
             {selectedSeatCount > 0 && <p className="mt-1 text-center text-[11px] text-muted-foreground">Convenience fee and GST are added on the next screen</p>}
           </div>

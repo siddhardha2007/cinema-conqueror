@@ -31,6 +31,25 @@ const Payment = () => {
     });
   }, []);
 
+  // Seat-hold countdown: when it runs out the seats are free for others, so send the user back.
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  useEffect(() => {
+    if (!state.holdExpiresAt) { setSecondsLeft(null); return; }
+    const tick = () => {
+      const left = Math.max(0, Math.round((state.holdExpiresAt! - Date.now()) / 1000));
+      setSecondsLeft(left);
+      if (left === 0) {
+        dispatch({ type: 'SET_HOLD', payload: null });
+        toast({ title: "Seat hold expired", description: "Your seats were released. Please select them again.", variant: "destructive" });
+        navigate('/seats', { replace: true });
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.holdExpiresAt]);
+
   if (!state.selectedMovie || !state.selectedTheater || !state.selectedShowtime || state.selectedSeats.length === 0) {
     return <Navigate to="/" replace />;
   }
@@ -134,9 +153,14 @@ const Payment = () => {
           </Button>
           <div className="text-center">
             <h1 className="font-semibold">Payment</h1>
-            <p className="text-sm text-muted-foreground">Secure checkout</p>
+            <p className="text-sm text-muted-foreground">Demo checkout</p>
           </div>
-          <div></div>
+          {secondsLeft !== null ? (
+            <Badge variant="outline" className={`gap-1 tabular-nums ${secondsLeft <= 60 ? 'border-red-500 text-red-500' : ''}`} aria-live="off">
+              <Clock className="h-3 w-3" />
+              {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+            </Badge>
+          ) : <div />}
         </div>
       </header>
 

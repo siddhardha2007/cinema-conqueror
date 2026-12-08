@@ -60,6 +60,8 @@ export interface BookingState {
   selectedSeats: Seat[];
   bookingStep: 'movie' | 'theater' | 'seats' | 'payment' | 'confirmation';
   bookings: Booking[];
+  /** When the seat hold ends (ms since epoch); null if the seats are not held. */
+  holdExpiresAt: number | null;
 }
 
 export interface Booking {
@@ -84,6 +86,7 @@ type BookingAction =
   | { type: 'TOGGLE_SEAT'; payload: Seat }
   | { type: 'SET_BOOKING_STEP'; payload: BookingState['bookingStep'] }
   | { type: 'CONFIRM_BOOKING'; payload: Booking }
+  | { type: 'SET_HOLD'; payload: number | null }
   | { type: 'CLEAR_BOOKING' };
 
 const initialState: BookingState = {
@@ -93,7 +96,8 @@ const initialState: BookingState = {
   selectedShowtime: null,
   selectedSeats: [],
   bookingStep: 'movie',
-  bookings: []
+  bookings: [],
+  holdExpiresAt: null
 };
 
 const bookingReducer = (state: BookingState, action: BookingAction): BookingState => {
@@ -112,6 +116,7 @@ const bookingReducer = (state: BookingState, action: BookingAction): BookingStat
         selectedShowtime: action.payload,
         // seats picked for another show must not carry over
         selectedSeats: state.selectedShowtime?.id === action.payload.id ? state.selectedSeats : [],
+        holdExpiresAt: null,
         bookingStep: 'seats'
       };
     case 'TOGGLE_SEAT': {
@@ -123,12 +128,15 @@ const bookingReducer = (state: BookingState, action: BookingAction): BookingStat
           : [...state.selectedSeats, action.payload]
       };
     }
+    case 'SET_HOLD':
+      return { ...state, holdExpiresAt: action.payload };
     case 'SET_BOOKING_STEP':
       return { ...state, bookingStep: action.payload };
     case 'CONFIRM_BOOKING':
       return {
         ...state,
         bookings: [...state.bookings, action.payload],
+        holdExpiresAt: null,
         bookingStep: 'confirmation'
       };
     case 'CLEAR_BOOKING':
@@ -138,6 +146,7 @@ const bookingReducer = (state: BookingState, action: BookingAction): BookingStat
         selectedTheater: null,
         selectedShowtime: null,
         selectedSeats: [],
+        holdExpiresAt: null,
         bookingStep: 'movie'
       };
     default:
