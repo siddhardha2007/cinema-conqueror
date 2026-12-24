@@ -399,11 +399,12 @@ function SeatTooltip({ seat, position }: { seat: Seat; position: Vec3 }) {
 }
 
 // --- TRAILER: mapped onto the screen in 3D, so perspective is right and seats can cover it ---
-function Trailer({ videoId, frameRef }: { videoId: string; frameRef: React.RefObject<HTMLIFrameElement> }) {
+function Trailer({ videoId, poster, frameRef }: { videoId: string; poster?: string; frameRef: React.RefObject<HTMLIFrameElement> }) {
   return (
     <Html transform occlude="blending" pointerEvents="none" position={[0, SCREEN_CENTER_Y, 0.03]}
       distanceFactor={400 / SCREEN_PX} zIndexRange={[10, 0]}>
-      <div style={{ width: SCREEN.width * SCREEN_PX, height: SCREEN.height * SCREEN_PX, background: '#000' }}>
+      {/* the poster shows while the trailer loads, or if it cannot load */}
+      <div style={{ width: SCREEN.width * SCREEN_PX, height: SCREEN.height * SCREEN_PX, background: poster ? `#05070d url("${poster}") center / contain no-repeat` : '#000' }}>
         <iframe
           ref={frameRef}
           key={videoId}
@@ -575,6 +576,11 @@ export default function Theater3D({
   const [isAnimating, setIsAnimating] = useState(false);
   const [viewingSeatId, setViewingSeatId] = useState<string | null>(null);
   const [selectedMovie, setSelectedMovie] = useState<Movie>(() => resolveMovie(movie));
+  const screenInfo = useMemo(() => ({
+    poster: selectedMovie.image,
+    title: selectedMovie.title,
+    meta: [selectedMovie.genre, selectedMovie.duration].filter(Boolean).join(' · ') || undefined,
+  }), [selectedMovie.image, selectedMovie.title, selectedMovie.genre, selectedMovie.duration]);
   const [selectedShowtime, setSelectedShowtime] = useState<Showtime>(showtimes[3]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -847,13 +853,13 @@ export default function Theater3D({
         className="absolute inset-0"
       >
         <color attach="background" args={['#0b0b0d']} />
-        <TheaterInterior lightsOn={lightsOn} dimmed={isSeatViewMode} rows={rowNames.length} />
+        <TheaterInterior lightsOn={lightsOn} dimmed={isSeatViewMode} rows={rowNames.length} screen={screenInfo} lite={compact} />
         <RowLabels rows={rowNames} ends={rowEnds} />
         <Seats seats={seatItems} hoveredId={hoveredId} onHover={setHoveredId} onPick={pickSeat} />
 
         {!compact && hoveredSeat && hoveredPos && <SeatTooltip seat={hoveredSeat} position={hoveredPos} />}
 
-        {youtubeId && <Trailer videoId={youtubeId} frameRef={frameRef} />}
+        {youtubeId && <Trailer videoId={youtubeId} poster={selectedMovie.image} frameRef={frameRef} />}
         <CameraController target={cameraTarget} isAnimating={isAnimating} hold={isSeatViewMode} compact={compact} frontView={viewMode === 'front'}
           motion={motionLook} onDone={() => setIsAnimating(false)} controlsRef={controlsRef} />
         <OrbitControls
