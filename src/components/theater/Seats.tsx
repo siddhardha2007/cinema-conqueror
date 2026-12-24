@@ -3,6 +3,7 @@ import type { ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { Vec3 } from './geometry';
+import { drawBlob, drawHalo, useCanvasTexture } from './textures';
 
 export interface SeatItem {
   id: string;
@@ -11,9 +12,9 @@ export interface SeatItem {
   state: 'available' | 'selected' | 'booked' | 'highlighted';
 }
 
-const FABRIC = { standard: '#5a5c63', premium: '#40567f', vip: '#684a80', accessible: '#356c66' };
+const FABRIC = { standard: '#666972', premium: '#46609a', vip: '#7a529a', accessible: '#3a7a72' };
 const TAG = { standard: '#c9cdd6', premium: '#5b9dff', vip: '#c98bff', accessible: '#3fe0cc' };
-const STATE = { selected: '#12c08a', booked: '#4c1f25', highlighted: '#f5a623' };
+const STATE = { selected: '#12c08a', booked: '#5a2430', highlighted: '#f5a623' };
 
 interface Part {
   key: string;
@@ -22,6 +23,11 @@ interface Part {
   paint: (s: SeatItem, hovered: boolean) => string;
   clickable?: boolean;
   glow?: boolean;
+  /** Only these seats get this part (recliner footrests, for example). Never use on a clickable part. */
+  only?: (s: SeatItem) => boolean;
+  /** Surface finish. */
+  rough?: number;
+  metal?: number;
 }
 
 function fabric(s: SeatItem, hovered: boolean) {
@@ -32,10 +38,16 @@ function fabric(s: SeatItem, hovered: boolean) {
 function makeParts(): Part[] {
   const box = (w: number, h: number, d: number, r: number) => new RoundedBoxGeometry(w, h, d, 2, r);
   return [
-    { key: 'back', geometry: box(0.54, 0.62, 0.15, 0.06), offsets: [[0, 0.76, 0.27]], paint: fabric, clickable: true },
-    { key: 'head', geometry: box(0.5, 0.17, 0.19, 0.07), offsets: [[0, 1.08, 0.29]], paint: fabric, clickable: true },
-    { key: 'cushion', geometry: box(0.5, 0.14, 0.48, 0.05), offsets: [[0, 0.45, 0]], paint: fabric, clickable: true },
-    { key: 'arms', geometry: box(0.09, 0.09, 0.5, 0.035), offsets: [[-0.31, 0.63, 0.05], [0.31, 0.63, 0.05]], paint: () => '#26272c' },
+    { key: 'back', geometry: box(0.54, 0.62, 0.15, 0.06), offsets: [[0, 0.76, 0.27]], paint: fabric, clickable: true, rough: 0.8 },
+    // plastic shell on the back of the seat: it is what you see from the row behind
+    { key: 'shell', geometry: box(0.42, 0.46, 0.03, 0.02), offsets: [[0, 0.74, 0.36]], paint: s => (s.state === 'booked' ? '#2a1b1f' : '#1b1c21'), rough: 0.35 },
+    { key: 'head', geometry: box(0.5, 0.17, 0.19, 0.07), offsets: [[0, 1.08, 0.29]], paint: fabric, clickable: true, rough: 0.8 },
+    { key: 'cushion', geometry: box(0.5, 0.14, 0.48, 0.05), offsets: [[0, 0.45, 0]], paint: fabric, clickable: true, rough: 0.8 },
+    { key: 'arms', geometry: box(0.09, 0.09, 0.5, 0.035), offsets: [[-0.31, 0.63, 0.05], [0.31, 0.63, 0.05]], paint: () => '#26272c', rough: 0.4, metal: 0.3 },
+    // cup holder on each armrest
+    { key: 'cup', geometry: new THREE.CylinderGeometry(0.05, 0.04, 0.05, 14), offsets: [[-0.31, 0.7, -0.08], [0.31, 0.7, -0.08]], paint: () => '#0c0c0e', rough: 0.3 },
+    // recliners: a footrest and a side console
+    { key: 'foot', geometry: box(0.44, 0.09, 0.34, 0.04), offsets: [[0, 0.27, -0.36]], paint: s => (s.state === 'booked' ? '#3d1a21' : '#2b2030'), only: s => s.type === 'vip', rough: 0.5 },
     { key: 'base', geometry: new THREE.BoxGeometry(0.46, 0.38, 0.34), offsets: [[0, 0.19, 0.1]], paint: () => '#17181c' },
     // small tag on the back of the headrest, so seat class reads from behind
     {
@@ -45,8 +57,9 @@ function makeParts(): Part[] {
   ];
 }
 
-function PartMesh({ part, seats, hoveredId }: { part: Part; seats: SeatItem[]; hoveredId: string | null }) {
+function PartMesh({ part, seats: all, hoveredId }: { part: Part; seats: SeatItem[]; hoveredId: string | null }) {
   const ref = useRef<THREE.InstancedMesh>(null);
+  const seats = useMemo(() => (part.only ? all.filter(part.only) : all), [all, part]);
   const per = part.offsets.length;
   const count = seats.length * per;
 
@@ -67,12 +80,57 @@ function PartMesh({ part, seats, hoveredId }: { part: Part; seats: SeatItem[]; h
   return (
     <instancedMesh key={count} ref={ref} name={part.key} args={[part.geometry, undefined, count]}
       userData={{ clickable: part.clickable }}>
-      {part.glow ? <meshBasicMaterial toneMapped={false} /> : <meshStandardMaterial roughness={0.92} />}
+      {part.glow ? <meshBasicMaterial toneMapped={false} /> : <meshStandardMaterial roughness={part.rough ?? 0.92} metalness={part.metal ?? 0} />}
     </instancedMesh>
   );
 }
 
-/** Every seat in the hall, drawn with six instanced meshes instead of thousands of objects. */
+/** A soft dark patch under every seat, so they sit on the floor instead of floating above it. */
+function SeatShadows({ seats }: { seats: SeatItem[] }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const blob = useCanvasTexture(64, drawBlob, [1, 1], false);
+  const geometry = useMemo(() => new THREE.PlaneGeometry(0.95, 1.05).rotateX(-Math.PI / 2), []);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useLayoutEffect(() => {
+    const m = new THREE.Matrix4();
+    seats.forEach((s, i) => ref.current!.setMatrixAt(i, m.makeTranslation(s.position[0], s.position[1] + 0.015, s.position[2] + 0.1)));
+    ref.current!.instanceMatrix.needsUpdate = true;
+    ref.current!.computeBoundingSphere();
+  }, [seats]);
+  return (
+    <instancedMesh key={seats.length} ref={ref} args={[geometry, undefined, seats.length]} raycast={() => null} renderOrder={1}>
+      <meshBasicMaterial map={blob} transparent opacity={0.65} depthWrite={false} toneMapped={false} />
+    </instancedMesh>
+  );
+}
+
+/** A glow on the floor under the seats you picked (green) and the suggested best seats (amber). */
+function SeatHalos({ seats }: { seats: SeatItem[] }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const glow = useCanvasTexture(64, drawHalo, [1, 1], false);
+  const geometry = useMemo(() => new THREE.PlaneGeometry(1.5, 1.6).rotateX(-Math.PI / 2), []);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  const lit = useMemo(() => seats.filter(s => s.state === 'selected' || s.state === 'highlighted'), [seats]);
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    const m = new THREE.Matrix4(), c = new THREE.Color();
+    lit.forEach((s, i) => {
+      ref.current!.setMatrixAt(i, m.makeTranslation(s.position[0], s.position[1] + 0.025, s.position[2] + 0.05));
+      ref.current!.setColorAt(i, c.set(s.state === 'selected' ? '#18e0a0' : '#ffb13b'));
+    });
+    ref.current.instanceMatrix.needsUpdate = true;
+    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+    ref.current.computeBoundingSphere();
+  }, [lit]);
+  if (lit.length === 0) return null;
+  return (
+    <instancedMesh key={lit.length} ref={ref} args={[geometry, undefined, lit.length]} raycast={() => null} renderOrder={2}>
+      <meshBasicMaterial map={glow} transparent opacity={0.75} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
+    </instancedMesh>
+  );
+}
+
+/** Every seat in the hall, drawn with a handful of instanced meshes instead of thousands of objects. */
 export function Seats({ seats, hoveredId, onHover, onPick }: {
   seats: SeatItem[]; hoveredId: string | null;
   onHover: (id: string | null) => void; onPick: (id: string) => void;
@@ -100,6 +158,8 @@ export function Seats({ seats, hoveredId, onHover, onPick }: {
       }}
       onPointerOut={() => { document.body.style.cursor = 'auto'; onHover(null); }}
     >
+      <SeatShadows seats={seats} />
+      <SeatHalos seats={seats} />
       {parts.map(p => <PartMesh key={p.key} part={p} seats={seats} hoveredId={hoveredId} />)}
     </group>
   );
